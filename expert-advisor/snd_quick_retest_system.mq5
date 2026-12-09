@@ -461,6 +461,8 @@ void HandleHotkey(const long key)
    else if(key == 65) ActionScanSD();        // A
    else if(key == 66) ActionBuyOrder();      // B
    else if(key == 83) ActionSellOrder();     // S
+   else if(key == 78) PlaceBuyNow();         // N
+   else if(key == 77) PlaceSellNow();        // M
    else if(key == 81) ActionDelBuy();        // Q
    else if(key == 87) ActionDelSell();       // W
    else if(key == 80) ActionClosePositions(); // P
@@ -1886,8 +1888,8 @@ void CreateDashboard() {
    CreateButton("DelSell", 270, g_yDel, 230, g_btnH, "Del Sell [W]", clrBrown, clrWhite);
    CreateButton("ClosePos", 20, g_yCloseP, PANEL_W-40, g_btnH, "Close Positions [P]", clrDarkRed, clrWhite);
    CreateButton("CloseOrd", 20, g_yCloseO, PANEL_W-40, g_btnH, "Close All Orders [O]", clrMaroon, clrWhite);
-   CreateButton("BuyNow", 20, g_yNow, 230, g_btnH, "Buy Now", clrDodgerBlue, clrWhite);
-   CreateButton("SellNow", 270, g_yNow, 230, g_btnH, "Sell Now", clrOrangeRed, clrWhite);
+   CreateButton("BuyNow", 20, g_yNow, 230, g_btnH, "Buy Now [N]", clrDodgerBlue, clrWhite);
+   CreateButton("SellNow", 270, g_yNow, 230, g_btnH, "Sell Now [M]", clrOrangeRed, clrWhite);
    CreateButton("BtnAutoRBR", 20, g_yAuto1, 230, g_btnH, "RBR: OFF [1]", clrGray, clrBlack);
    CreateButton("BtnAutoDBD", 270, g_yAuto1, 230, g_btnH, "DBD: OFF [2]", clrGray, clrBlack);
    CreateButton("BtnAutoDBR", 20, g_yAuto2, 230, g_btnH, "DBR: OFF [3]", clrGray, clrBlack);
