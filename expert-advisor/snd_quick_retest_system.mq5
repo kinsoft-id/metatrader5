@@ -26,7 +26,7 @@ enum ENUM_LOT_MODE
 
 input group "--- RISK & TRANSMISSION ---"
 input ENUM_LOT_MODE InpLotMode     = LOT_AUTO_RISK; // Mode lot
-input double        InpRiskPerSetup = 0.1;      // Risk % per setup (bukan per trade)
+input double        InpRiskPerSetup = 1.0;      // Risk % per setup (bukan per trade)
 input double        InpSplitLot1    = 50.0;      // Split S&D order 1 %
 input double        InpSplitLot2    = 30.0;      // Split S&D order 2 %
 input double        InpSplitLot3    = 20.0;      // Split S&D order 3 %
@@ -35,7 +35,9 @@ input int           InpMaxOpenSimultaneous = 2;  // Max posisi/order terbuka ber
 input bool          InpHardDailyStop = false;     // Hard Daily Stop (close semua + disable)
 input double        InpMaxDailyLossPercent = 2.0; // Hard stop jika Daily PnL+floating <= -%
 input int           InpPendingExpireMinutes = 60; // Cancel pending jika tidak kejemput (menit)
-input int           InpTp2CooldownMinutes = 5;   // Jeda setelah kena TP2 sebelum limit baru
+input int           InpLossStreakLimit = 2;      // Jumlah loss berurutan pemicu jeda (0 = OFF)
+input int           InpLossCooldownMinutes = 15; // Lama jeda setelah loss berurutan (menit)
+input int           InpLossGroupSeconds = 5;     // Close dalam X detik = 1 hasil (0 = per posisi)
 input ulong InpMagicNumber = 1111; // Magic Number (Harus beda tiap chart)
 input group "--- TAMPILAN DASHBOARD ---"
 input int InpHeaderY  = 6;   // Posisi header dari atas (kecilkan jika kepotong)
@@ -43,7 +45,34 @@ input int InpFieldGap = 25;  // Jarak baris Floor-Risk
 input int InpBtnH     = 26;  // Tinggi tombol
 
 
+enum ENUM_TP_MODE
+{
+   TPMODE_DEFAULT = 0, // TP bertingkat (TP1, TP2, TP3)
+   TPMODE_TP2     = 1, // Semua order TP2
+   TPMODE_TP3     = 2  // Semua order TP3
+};
+
+enum ENUM_CUT_MODE
+{
+   CUT_OFF = 0,
+   CUT_SND,
+   CUT_EMA20,
+   CUT_EMA50,
+   CUT_EMA100,
+   CUT_EMA200
+};
+
+#define BLOCK_WARNING "Kecilkan Resiko, Wajib Ikut Trading Rules"
+
 CTrade trade;
+ENUM_TP_MODE  g_tpMode = TPMODE_DEFAULT;
+ENUM_CUT_MODE g_cutMode = CUT_OFF;
+const int g_cutPeriods[4] = {20, 50, 100, 200};
+int      g_cutEmaHandle[4] = {INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE};
+double   g_cutPrevDiff = 0.0;
+datetime g_alertedCooldownUntil = 0;
+string   g_blockReason = "";
+datetime g_blockShowUntil = 0;
 int g_emaFastHandle = INVALID_HANDLE;
 int g_emaSlowHandle = INVALID_HANDLE;
 // Di bagian atas (ubah variabel global menjadi tanpa nilai instan dahulu)
@@ -59,10 +88,6 @@ bool IsAutoDBR = false;
 bool IsAutoRBD = false;
 datetime g_lastAutoZoneBar = 0;
 datetime g_lastAutoRevBar = 0;
-datetime g_lastTp2HitBuy = 0;
-datetime g_lastTp2HitSell = 0;
-ulong    g_notedL2PosBuy = 0;
-ulong    g_notedL2PosSell = 0;
 bool IsAutoLot = true;
 double g_lastManualLot = 0.01;
 double g_lastRiskPct = 0.12;
@@ -87,6 +112,7 @@ int g_yNow = 0;
 int g_yAuto1 = 0;
 int g_yAuto2 = 0;
 int g_yReset = 0; 
+int g_yMode = 0;
 
 // --- Function Declarations ---
 void InitLayout();
@@ -152,11 +178,20 @@ void   CheckHardDailyStop();
 void   ManagePendingOrders();
 bool   IsBuyPendingType(const long type);
 bool   IsSellPendingType(const long type);
-bool   PendingHitTp2(const bool isBuy, const double entry, const double sl);
-void   NoteTp2Hit(const bool isBuy, const datetime when);
-datetime LatestLayer2TpDealTime(const bool forBuy);
-void   RefreshTp2HitTimes();
-bool   IsTp2CooldownActive(const bool isBuy, string &reason);
+datetime LossCooldownUntil();
+bool   IsLossCooldownActive(string &reason);
+void   CheckLossCooldown();
+void   NotifyBlocked(const string action, const string reason);
+void   UpdateBlockLabel();
+int    TpIndexForLayer(const int layerIndex);
+void   ApplyTpModeUI();
+void   ActionToggleTpMode();
+void   ApplyCutProfitUI();
+void   ActionToggleCutProfit();
+double FindOppositeCutPrice(const bool isBuy, const double fromPrice, const double tpLimit);
+double ClipTpToOppositeZone(const bool isBuy, const double entry, const double tp);
+void   ManageOppositeZoneCutProfit();
+void   ManageEmaCutProfit();
 void   UpdateHardStopLabel();
 bool   IsTradingBlocked(string &reason, const int extraPositions = 0);
 void   ActionDrawLine();
@@ -206,6 +241,17 @@ int OnInit()
       return INIT_FAILED;
    }
 
+   for(int i = 0; i < 4; i++)
+   {
+      g_cutEmaHandle[i] = iMA(_Symbol, PERIOD_CURRENT, g_cutPeriods[i], 0, MODE_EMA, PRICE_CLOSE);
+      if(g_cutEmaHandle[i] == INVALID_HANDLE)
+      {
+         Print("Gagal membuat handle EMA ", g_cutPeriods[i]);
+         return INIT_FAILED;
+      }
+   }
+   g_cutPrevDiff = 0.0; // global bertahan saat ganti timeframe, jadi direset di sini
+
    CreateDashboard(); 
    CheckHardDailyStop(); 
 
@@ -225,6 +271,8 @@ void OnDeinit(const int reason)
    EventKillTimer();
    if(g_emaFastHandle != INVALID_HANDLE) IndicatorRelease(g_emaFastHandle);
    if(g_emaSlowHandle != INVALID_HANDLE) IndicatorRelease(g_emaSlowHandle);
+   for(int i = 0; i < 4; i++)
+      if(g_cutEmaHandle[i] != INVALID_HANDLE) IndicatorRelease(g_cutEmaHandle[i]);
    ObjectsDeleteAll(0, PREF); 
    ObjectsDeleteAll(0, ZONE_PREF); 
    ChartSetInteger(0, CHART_COLOR_BACKGROUND, clrWhite);
@@ -233,6 +281,9 @@ void OnDeinit(const int reason)
 void OnTick() { 
    CheckHardDailyStop();
    ManagePendingOrders();
+   ManageOppositeZoneCutProfit();
+   ManageEmaCutProfit();
+   CheckLossCooldown();
    UpdateLiveClock();
    ApplyQuoteVisibility();
 
@@ -259,6 +310,8 @@ void OnTimer()
    UpdateLiveClock();
    CheckHardDailyStop();
    ManagePendingOrders();
+   CheckLossCooldown();
+   UpdateBlockLabel();
    ChartRedraw();
 }
 
@@ -318,6 +371,55 @@ void ActionDelBuy()
 {
    DelPO(ORDER_TYPE_BUY_LIMIT);
    DelPO(ORDER_TYPE_BUY_STOP);
+}
+void ApplyTpModeUI()
+{
+   if(ObjectFind(0, PREF+"BtnTpMode") < 0) return;
+   string text;
+   color bg;
+   if(g_tpMode == TPMODE_TP2)      { text = "TP: TP2 Only [T]"; bg = clrDarkSlateBlue; }
+   else if(g_tpMode == TPMODE_TP3) { text = "TP: TP3 Only [T]"; bg = clrIndigo; }
+   else
+   {
+      int layers = GetLayerCount();
+      text = (layers >= 3) ? "TP: TP1+TP2+TP3 [T]" : (layers == 2 ? "TP: TP1+TP2 [T]" : "TP: TP1 [T]");
+      bg = clrTeal;
+   }
+   ObjectSetString(0, PREF+"BtnTpMode", OBJPROP_TEXT, text);
+   ObjectSetInteger(0, PREF+"BtnTpMode", OBJPROP_BGCOLOR, bg);
+}
+void ActionToggleTpMode()
+{
+   if(g_tpMode == TPMODE_DEFAULT)  g_tpMode = TPMODE_TP2;
+   else if(g_tpMode == TPMODE_TP2) g_tpMode = TPMODE_TP3;
+   else                            g_tpMode = TPMODE_DEFAULT;
+   ApplyTpModeUI();
+}
+void ApplyCutProfitUI()
+{
+   if(ObjectFind(0, PREF+"BtnCutProfit") < 0) return;
+   string text = "Cut Profit: OFF [C]";
+   color bg = clrGray;
+   switch(g_cutMode)
+   {
+      case CUT_SND:    text = "Cut Profit: S&D [C]";     bg = clrSaddleBrown; break;
+      case CUT_EMA20:  text = "Cut Profit: EMA 20 [C]";  bg = clrGreen;       break;
+      case CUT_EMA50:  text = "Cut Profit: EMA 50 [C]";  bg = clrRed;         break;
+      case CUT_EMA100: text = "Cut Profit: EMA 100 [C]"; bg = clrOrange;      break;
+      case CUT_EMA200: text = "Cut Profit: EMA 200 [C]"; bg = clrBlack;       break;
+      default: break;
+   }
+   ObjectSetString(0, PREF+"BtnCutProfit", OBJPROP_TEXT, text);
+   ObjectSetInteger(0, PREF+"BtnCutProfit", OBJPROP_BGCOLOR, bg);
+}
+// Urutan: OFF -> S&D -> EMA 20 -> EMA 50 -> EMA 100 -> EMA 200 -> OFF
+void ActionToggleCutProfit()
+{
+   g_cutMode = (g_cutMode == CUT_EMA200) ? CUT_OFF : (ENUM_CUT_MODE)(g_cutMode + 1);
+   g_cutPrevDiff = 0.0;
+   ApplyCutProfitUI();
+   if(g_cutMode == CUT_SND && !IsSDScanning)
+      Print("Cut Profit S&D butuh S&D [A] aktif.");
 }
 void ActionDelSell()
 {
@@ -407,6 +509,7 @@ void ActionToggleDashboard()
          name != PREF+"HideQuote" &&
          name != PREF+"Live_Clock" &&
          name != PREF+"HardStop" &&
+         StringFind(name, PREF+"Block") != 0 &&
          name != PREF+"Skor1" &&
          name != PREF+"Skor2" &&
          name != PREF+"Quote1" &&
@@ -435,10 +538,6 @@ void ActionReset()
    IsSDScanning = false;
    g_lastAutoZoneBar = 0;
    g_lastAutoRevBar = 0;
-   g_lastTp2HitBuy = 0;
-   g_lastTp2HitSell = 0;
-   g_notedL2PosBuy = 0;
-   g_notedL2PosSell = 0;
    ObjectSetString(0, PREF+"BtnScanSD", OBJPROP_TEXT, "Scan S&D [A]");
    ObjectSetInteger(0, PREF+"BtnScanSD", OBJPROP_BGCOLOR, clrDarkGreen);
    if(IsAutoLot && ObjectFind(0, PREF+"LblCalcLot") >= 0)
@@ -474,6 +573,8 @@ void HandleHotkey(const long key)
    else if(key == 72) ActionToggleDashboard(); // H
    else if(key == 85) ActionToggleQuote();   // U
    else if(key == 82) ActionReset();         // R
+   else if(key == 84) ActionToggleTpMode();  // T
+   else if(key == 67) ActionToggleCutProfit(); // C
    else return;
 
    ChartRedraw();
@@ -524,6 +625,8 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       else if(sparam == PREF+"BtnSellL") { ActionSellOrder(); ObjectSetInteger(0, PREF+"BtnSellL", OBJPROP_STATE, false); }
       else if(sparam == PREF+"BuyNow") { PlaceBuyNow(); ObjectSetInteger(0, PREF+"BuyNow", OBJPROP_STATE, false); }
       else if(sparam == PREF+"SellNow") { PlaceSellNow(); ObjectSetInteger(0, PREF+"SellNow", OBJPROP_STATE, false); }
+      else if(sparam == PREF+"BtnTpMode") { ActionToggleTpMode(); ObjectSetInteger(0, PREF+"BtnTpMode", OBJPROP_STATE, false); ChartRedraw(); }
+      else if(sparam == PREF+"BtnCutProfit") { ActionToggleCutProfit(); ObjectSetInteger(0, PREF+"BtnCutProfit", OBJPROP_STATE, false); ChartRedraw(); }
       else if(sparam == PREF+"DelBuy") {
          ActionDelBuy();
          ObjectSetInteger(0, PREF+"DelBuy", OBJPROP_STATE, false);
@@ -598,6 +701,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       {
          if(ObjectFind(0, PREF+"Line_Floor") >= 0 && ObjectFind(0, PREF+"Line_Ceiling") >= 0)
             CalculateAndDrawAll();
+         ApplyTpModeUI();
          ChartRedraw();
       }
    }
@@ -632,10 +736,9 @@ void TryAutoLimitFromZone(const string type, const double baseLow, const double 
 
    bool isBuy = (type == "RBR" || type == "DBR");
    string waitReason = "";
-   RefreshTp2HitTimes();
-   if(IsTp2CooldownActive(isBuy, waitReason))
+   if(IsLossCooldownActive(waitReason))
    {
-      Print("Auto Limit skip ", type, ": ", waitReason);
+      NotifyBlocked("Auto Limit " + type, waitReason);
       return;
    }
 
@@ -695,6 +798,8 @@ void ScanSD() {
    ObjectsDeleteAll(0, ZONE_PREF);
    int limit = 2000; 
    int zonesFound = 0; 
+   string autoType = "";
+   double autoLow = 0.0, autoHigh = 0.0;
    
    for(int i = 1; i < limit; i++) {
       if(zonesFound >= InpMaxZones) break;
@@ -812,11 +917,18 @@ void ScanSD() {
 
                zonesFound++;
                if(i == 1)
-                  TryAutoLimitFromZone(type, baseLow, baseHigh);
+               {
+                  autoType = type;
+                  autoLow = baseLow;
+                  autoHigh = baseHigh;
+               }
             }
          }
       }
    }
+   // Dipanggil setelah semua zona tergambar, supaya TP bisa dipotong ke zona lawan
+   if(autoType != "")
+      TryAutoLimitFromZone(autoType, autoLow, autoHigh);
    ChartRedraw();
 }
 
@@ -844,6 +956,14 @@ double GetSpreadPrice()
    if(spread <= 0.0)
       spread = (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
    return spread;
+}
+
+// Indeks level TP untuk tiap order sesuai mode tombol TP
+int TpIndexForLayer(const int layerIndex)
+{
+   if(g_tpMode == TPMODE_TP2) return 1;
+   if(g_tpMode == TPMODE_TP3) return 2;
+   return layerIndex;
 }
 
 double BuyTPByLayer(int layerIndex, double entry, double sl)
@@ -1091,16 +1211,17 @@ bool WouldExceedDailyPositionLimit(const int extraPositions, string &reason)
    int trades = CountPositionsOpenedToday();
    if(InpMaxTradesPerDay > 0 && (trades >= InpMaxTradesPerDay || trades + extra > InpMaxTradesPerDay))
    {
-      reason = "Max trades per hari tercapai (" + IntegerToString(trades) + "/"
-             + IntegerToString(InpMaxTradesPerDay) + ", history hari ini)";
+      reason = "Max trades per hari: " + IntegerToString(trades) + "/"
+             + IntegerToString(InpMaxTradesPerDay) + " (history hari ini)";
       return true;
    }
 
    int openNow = CountOpenSimultaneous();
    if(InpMaxOpenSimultaneous > 0 && (openNow >= InpMaxOpenSimultaneous || openNow + extra > InpMaxOpenSimultaneous))
    {
-      reason = "Max open simultan tercapai (" + IntegerToString(openNow) + "/"
-             + IntegerToString(InpMaxOpenSimultaneous) + ")";
+      reason = "Max posisi/order terbuka: " + IntegerToString(openNow) + "/"
+             + IntegerToString(InpMaxOpenSimultaneous) + " (mau tambah "
+             + IntegerToString(extra) + ")";
       return true;
    }
    return false;
@@ -1290,111 +1411,240 @@ bool IsSellPendingType(const long type)
    return (type == ORDER_TYPE_SELL_LIMIT || type == ORDER_TYPE_SELL_STOP || type == ORDER_TYPE_SELL_STOP_LIMIT);
 }
 
-bool PendingHitTp2(const bool isBuy, const double entry, const double sl)
+// Waktu berakhirnya jeda akibat loss berurutan hari ini (0 = tidak pernah terpicu).
+// Dihitung dari history, jadi tidak hilang saat EA di-restart atau tombol Reset.
+datetime LossCooldownUntil()
 {
-   if(entry <= 0.0 || sl <= 0.0) return false;
-   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   if(isBuy)
-   {
-      double risk = entry - sl;
-      if(risk <= 0.0) return false;
-      return (bid >= entry + 2.0 * risk);
-   }
-   double risk = sl - entry;
-   if(risk <= 0.0) return false;
-   return (ask <= entry - 2.0 * risk);
-}
+   if(InpLossStreakLimit <= 0 || InpLossCooldownMinutes <= 0) return 0;
 
-void NoteTp2Hit(const bool isBuy, const datetime when)
-{
-   if(when <= 0) return;
-   if(isBuy)
-   {
-      if(when > g_lastTp2HitBuy) g_lastTp2HitBuy = when;
-   }
-   else if(when > g_lastTp2HitSell)
-      g_lastTp2HitSell = when;
-}
+   static datetime cachedAt = 0;
+   static datetime cachedUntil = 0;
+   if(TimeLocal() == cachedAt) return cachedUntil;
 
-datetime LatestLayer2TpDealTime(const bool forBuy)
-{
-   datetime latest = 0;
-   if(!HistorySelect(DayStartTime(), ServerNow() + 1)) return 0;
+   datetime dayStart = DayStartTime();
+   // 7 hari ke belakang untuk mengenali posisi lama yang ditutup hari ini
+   if(!HistorySelect(dayStart - 7 * 86400, ServerNow() + 60)) return cachedUntil;
+
+   long ids[];
+   int idCount = 0, streak = 0;
+   double groupPnl = 0.0;
+   datetime groupStart = 0, groupEnd = 0, triggeredAt = 0;
    int total = HistoryDealsTotal();
+
+   // i == total: putaran tambahan untuk menutup grup terakhir
+   for(int i = 0; i <= total; i++)
+   {
+      ulong ticket = 0;
+      datetime t = 0;
+      if(i < total)
+      {
+         ticket = HistoryDealGetTicket(i);
+         if(ticket == 0) continue;
+         if(HistoryDealGetString(ticket, DEAL_SYMBOL) != _Symbol) continue;
+         long entry = HistoryDealGetInteger(ticket, DEAL_ENTRY);
+         long posId = HistoryDealGetInteger(ticket, DEAL_POSITION_ID);
+         if(entry == DEAL_ENTRY_IN)
+         {
+            if((ulong)HistoryDealGetInteger(ticket, DEAL_MAGIC) != InpMagicNumber) continue;
+            ArrayResize(ids, idCount + 1, 64);
+            ids[idCount++] = posId;
+            continue;
+         }
+         // Close manual bermagic 0, jadi dicocokkan lewat ID posisi
+         bool mine = false;
+         for(int k = 0; k < idCount && !mine; k++)
+            mine = (ids[k] == posId);
+         if(!mine) continue;
+         t = (datetime)HistoryDealGetInteger(ticket, DEAL_TIME);
+         if(t < dayStart) continue;
+      }
+
+      bool closeGroup = (groupStart > 0 &&
+                         (i == total || InpLossGroupSeconds <= 0 || t - groupStart > InpLossGroupSeconds));
+      if(closeGroup)
+      {
+         if(groupPnl < 0.0) streak++;
+         else if(groupPnl > 0.0) streak = 0;
+         if(streak >= InpLossStreakLimit)
+         {
+            triggeredAt = groupEnd;
+            streak = 0;
+         }
+         groupStart = 0;
+         groupPnl = 0.0;
+      }
+      if(i == total) break;
+
+      if(groupStart == 0) groupStart = t;
+      groupEnd = t;
+      groupPnl += HistoryDealGetDouble(ticket, DEAL_PROFIT)
+                + HistoryDealGetDouble(ticket, DEAL_SWAP)
+                + HistoryDealGetDouble(ticket, DEAL_COMMISSION);
+   }
+
+   cachedAt = TimeLocal();
+   cachedUntil = (triggeredAt > 0) ? triggeredAt + InpLossCooldownMinutes * 60 : 0;
+   return cachedUntil;
+}
+
+bool IsLossCooldownActive(string &reason)
+{
+   datetime until = LossCooldownUntil();
+   datetime now = ServerNow();
+   if(until <= 0 || now >= until) return false;
+   int left = (int)(until - now);
+   reason = IntegerToString(InpLossStreakLimit) + "x loss berurutan, jeda "
+          + IntegerToString(InpLossCooldownMinutes) + " menit (sisa "
+          + StringFormat("%02d:%02d", left / 60, left % 60) + ")";
+   return true;
+}
+
+// Alert sekali saat jeda baru terpicu
+void CheckLossCooldown()
+{
+   string reason = "";
+   if(!IsLossCooldownActive(reason)) return;
+   datetime until = LossCooldownUntil();
+   if(until == g_alertedCooldownUntil) return;
+   g_alertedCooldownUntil = until;
+   NotifyBlocked("Open posisi", reason);
+}
+
+void NotifyBlocked(const string action, const string reason)
+{
+   g_blockReason = reason;
+   g_blockShowUntil = TimeLocal() + 30;
+   UpdateBlockLabel();
+   Alert(action + " diblok: " + reason + " | " + BLOCK_WARNING);
+}
+
+// Label tetap tampil selama jeda loss aktif, selain itu 30 detik
+void UpdateBlockLabel()
+{
+   string reason = "";
+   if(!IsLossCooldownActive(reason))
+   {
+      if(g_blockShowUntil == 0 || TimeLocal() >= g_blockShowUntil || StringFind(g_blockReason, "loss berurutan") >= 0)
+      {
+         ObjectsDeleteAll(0, PREF+"Block");
+         return;
+      }
+      reason = g_blockReason;
+   }
+   // Teks OBJ_LABEL maksimal 63 karakter, jadi dipecah per baris
+   DrawNativeLabel(PREF+"Block1", "TIDAK BISA OPEN POSISI", (PANEL_W + 20), 180, clrRed);
+   DrawNativeLabel(PREF+"Block2", reason, (PANEL_W + 20), 200, clrRed);
+   DrawNativeLabel(PREF+"Block3", BLOCK_WARNING, (PANEL_W + 20), 220, clrRed);
+}
+
+// --- Cut Profit ---
+// Buy: supply proximal (base low). Sell: demand proximal (base high).
+double FindOppositeCutPrice(const bool isBuy, const double fromPrice, const double tpLimit)
+{
+   double cut = 0.0;
+   int total = ObjectsTotal(0, 0, OBJ_RECTANGLE);
    for(int i = 0; i < total; i++)
    {
-      ulong ticket = HistoryDealGetTicket(i);
-      if(ticket == 0) continue;
-      if(HistoryDealGetString(ticket, DEAL_SYMBOL) != _Symbol) continue;
-      if((ulong)HistoryDealGetInteger(ticket, DEAL_MAGIC) != InpMagicNumber) continue;
-      long entry = HistoryDealGetInteger(ticket, DEAL_ENTRY);
-      if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_INOUT && entry != DEAL_ENTRY_OUT_BY) continue;
-      if((ENUM_DEAL_REASON)HistoryDealGetInteger(ticket, DEAL_REASON) != DEAL_REASON_TP) continue;
-      string cmt = HistoryDealGetString(ticket, DEAL_COMMENT);
-      if(StringFind(cmt, "L2") < 0) continue;
-      long dtype = HistoryDealGetInteger(ticket, DEAL_TYPE);
-      if(forBuy && dtype != DEAL_TYPE_SELL) continue;
-      if(!forBuy && dtype != DEAL_TYPE_BUY) continue;
-      datetime t = (datetime)HistoryDealGetInteger(ticket, DEAL_TIME);
-      if(t > latest) latest = t;
+      string name = ObjectName(0, i, 0, OBJ_RECTANGLE);
+      if(StringFind(name, ZONE_PREF) != 0) continue;
+
+      double p1 = ObjectGetDouble(0, name, OBJPROP_PRICE, 0);
+      double p2 = ObjectGetDouble(0, name, OBJPROP_PRICE, 1);
+      bool supply = (StringFind(name, "_DBD_") >= 0 || StringFind(name, "_RBD_") >= 0);
+      bool demand = (StringFind(name, "_RBR_") >= 0 || StringFind(name, "_DBR_") >= 0);
+
+      if(isBuy && supply)
+      {
+         double proximal = MathMin(p1, p2);
+         if(proximal > fromPrice && proximal < tpLimit && (cut == 0.0 || proximal < cut))
+            cut = proximal;
+      }
+      else if(!isBuy && demand)
+      {
+         double proximal = MathMax(p1, p2);
+         if(proximal < fromPrice && proximal > tpLimit && (cut == 0.0 || proximal > cut))
+            cut = proximal;
+      }
    }
-   return latest;
+   return cut;
 }
 
-void RefreshTp2HitTimes()
+double ClipTpToOppositeZone(const bool isBuy, const double entry, const double tp)
 {
-   datetime now = ServerNow();
-   NoteTp2Hit(true, LatestLayer2TpDealTime(true));
-   NoteTp2Hit(false, LatestLayer2TpDealTime(false));
+   if(g_cutMode != CUT_SND || !IsSDScanning) return tp;
+   double cut = FindOppositeCutPrice(isBuy, entry, tp);
+   if(cut <= 0.0) return tp;
 
-   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double stops = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+   if(MathAbs(cut - entry) <= stops) return tp;
+   return NormalizeDouble(cut, _Digits);
+}
+
+// Potong TP posisi terbuka ke zona lawan yang berada di sisi profit
+void ManageOppositeZoneCutProfit()
+{
+   if(g_cutMode != CUT_SND || !IsSDScanning) return;
+   double stops = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
-      ulong t = PositionGetTicket(i);
-      if(!PositionSelectByTicket(t)) continue;
+      ulong ticket = PositionGetTicket(i);
+      if(!PositionSelectByTicket(ticket)) continue;
       if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
       if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
-      string cmt = PositionGetString(POSITION_COMMENT);
-      if(StringFind(cmt, "L2") < 0) continue;
-      long ptype = PositionGetInteger(POSITION_TYPE);
-      double tp = PositionGetDouble(POSITION_TP);
-      if(tp <= 0.0) continue;
 
-      bool isBuy = (ptype == POSITION_TYPE_BUY);
-      bool atTp = isBuy ? (bid >= tp) : (ask <= tp);
-      if(!atTp) continue;
+      bool isBuy  = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      double open = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl   = PositionGetDouble(POSITION_SL);
+      double tp   = PositionGetDouble(POSITION_TP);
+      double mark = SymbolInfoDouble(_Symbol, isBuy ? SYMBOL_BID : SYMBOL_ASK);
+      double from = isBuy ? MathMax(mark, open) : MathMin(mark, open);
+      double tpLimit = (tp > 0.0) ? tp : (isBuy ? DBL_MAX : 0.0);
 
-      ulong noted = isBuy ? g_notedL2PosBuy : g_notedL2PosSell;
-      if(t == noted) continue;
-      if(isBuy) g_notedL2PosBuy = t;
-      else g_notedL2PosSell = t;
-      NoteTp2Hit(isBuy, now);
+      double cut = FindOppositeCutPrice(isBuy, from, tpLimit);
+      if(cut <= 0.0 || MathAbs(cut - mark) <= stops) continue;
+      cut = NormalizeDouble(cut, _Digits);
+      if(tp > 0.0 && MathAbs(cut - tp) < _Point) continue;
+
+      if(trade.PositionModify(ticket, sl, cut))
+         Print("TP dipotong ke S&D lawan @ ", DoubleToString(cut, _Digits), " ticket ", ticket);
    }
 }
 
-bool IsTp2CooldownActive(const bool isBuy, string &reason)
+// Tutup posisi yang sedang PROFIT saat harga (Bid) menyentuh / memotong EMA terpilih
+void ManageEmaCutProfit()
 {
-   int sec = InpTp2CooldownMinutes * 60;
-   if(sec <= 0) return false;
-   datetime hit = isBuy ? g_lastTp2HitBuy : g_lastTp2HitSell;
-   if(hit <= 0) return false;
-   datetime until = hit + sec;
-   datetime now = ServerNow();
-   if(now >= until) return false;
-   int left = (int)(until - now);
-   reason = "jeda " + IntegerToString(InpTp2CooldownMinutes) + " menit setelah TP2 ("
-          + IntegerToString(left) + "s lagi)";
-   return true;
+   if(g_cutMode < CUT_EMA20) return;
+   int idx = (int)g_cutMode - (int)CUT_EMA20;
+
+   double ema[1];
+   if(CopyBuffer(g_cutEmaHandle[idx], 0, 0, 1, ema) != 1) return;
+
+   double diff = SymbolInfoDouble(_Symbol, SYMBOL_BID) - ema[0];
+   bool touched = (diff == 0.0) || (g_cutPrevDiff < 0.0 && diff > 0.0) || (g_cutPrevDiff > 0.0 && diff < 0.0);
+   if(diff != 0.0) g_cutPrevDiff = diff;
+   if(!touched) return;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(!PositionSelectByTicket(ticket)) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+      if(PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP) <= 0.0) continue;
+
+      if(trade.PositionClose(ticket))
+         Print("Cut profit sentuh EMA ", g_cutPeriods[idx], " ticket ", ticket);
+      else
+         Print("Cut profit EMA gagal ticket ", ticket, ": ", trade.ResultRetcodeDescription());
+   }
 }
 
 void ManagePendingOrders()
 {
    int expireSec = InpPendingExpireMinutes * 60;
-   if(expireSec < 0) expireSec = 0;
+   if(expireSec <= 0) return;
    datetime now = ServerNow();
-   RefreshTp2HitTimes();
 
    for(int i = OrdersTotal() - 1; i >= 0; i--)
    {
@@ -1404,27 +1654,13 @@ void ManagePendingOrders()
       if((ulong)OrderGetInteger(ORDER_MAGIC) != InpMagicNumber) continue;
 
       long type = OrderGetInteger(ORDER_TYPE);
-      bool isBuy = IsBuyPendingType(type);
-      bool isSell = IsSellPendingType(type);
-      if(!isBuy && !isSell) continue;
+      if(!IsBuyPendingType(type) && !IsSellPendingType(type)) continue;
 
       datetime setup = (datetime)OrderGetInteger(ORDER_TIME_SETUP);
-      double entry = OrderGetDouble(ORDER_PRICE_OPEN);
-      double sl = OrderGetDouble(ORDER_SL);
-      datetime tp2Hit = isBuy ? g_lastTp2HitBuy : g_lastTp2HitSell;
+      if(setup <= 0 || now < setup + expireSec) continue;
 
-      bool expired = (expireSec > 0 && setup > 0 && now >= setup + expireSec);
-      bool ownTp2 = PendingHitTp2(isBuy, entry, sl);
-      bool leftoverAfterTp2 = (tp2Hit > 0 && setup > 0 && setup <= tp2Hit);
-      if(!expired && !ownTp2 && !leftoverAfterTp2) continue;
-
-      if(ownTp2)
-         NoteTp2Hit(isBuy, now);
-
-      string why = expired ? "tidak kejemput " + IntegerToString(InpPendingExpireMinutes) + " menit"
-                           : "sudah terkena TP2";
       if(trade.OrderDelete(ticket))
-         Print("Pending dibatalkan (", why, "): ticket ", ticket, " ", EnumToString((ENUM_ORDER_TYPE)type));
+         Print("Pending dibatalkan (tidak kejemput ", InpPendingExpireMinutes, " menit): ticket ", ticket, " ", EnumToString((ENUM_ORDER_TYPE)type));
       else
          Print("Gagal batal pending ticket ", ticket, ". Error: ", GetLastError());
    }
@@ -1440,6 +1676,9 @@ bool IsTradingBlocked(string &reason, const int extraPositions = 0)
       reason = "Hard Daily Stop aktif sampai 00:00 server";
       return true;
    }
+
+   if(IsLossCooldownActive(reason))
+      return true;
 
    if(WouldExceedDailyPositionLimit(extraPositions, reason))
       return true;
@@ -1549,12 +1788,7 @@ void PlaceBuyOrder() {
    string blockReason = "";
    int layers = GetLayerCount();
    if(IsTradingBlocked(blockReason, layers)) {
-      Print("Buy Order diblok: ", blockReason);
-      return;
-   }
-   RefreshTp2HitTimes();
-   if(IsTp2CooldownActive(true, blockReason)) {
-      Print("Buy Order diblok: ", blockReason);
+      NotifyBlocked("Buy Order", blockReason);
       return;
    }
    CalculateAndDrawAll();
@@ -1599,7 +1833,8 @@ void PlaceBuyOrder() {
          Print("Buy ", kind, " layer ", i + 1, " lot 0, dilewati.");
          continue;
       }
-      double tp = NormalizeDouble(BuyTPByLayer(i, entry, sl), _Digits);
+      double tp = NormalizeDouble(BuyTPByLayer(TpIndexForLayer(i), entry, sl), _Digits);
+      tp = ClipTpToOppositeZone(true, entry, tp);
       string cmt = "Buy " + kind + " L" + IntegerToString(i + 1);
       bool ok = useStop
          ? trade.BuyStop(lot, entry, _Symbol, sl, tp, ORDER_TIME_GTC, 0, cmt)
@@ -1622,12 +1857,7 @@ void PlaceSellOrder() {
    string blockReason = "";
    int layers = GetLayerCount();
    if(IsTradingBlocked(blockReason, layers)) {
-      Print("Sell Order diblok: ", blockReason);
-      return;
-   }
-   RefreshTp2HitTimes();
-   if(IsTp2CooldownActive(false, blockReason)) {
-      Print("Sell Order diblok: ", blockReason);
+      NotifyBlocked("Sell Order", blockReason);
       return;
    }
    CalculateAndDrawAll();
@@ -1672,7 +1902,8 @@ void PlaceSellOrder() {
          Print("Sell ", kind, " layer ", i + 1, " lot 0, dilewati.");
          continue;
       }
-      double tp = NormalizeDouble(SellTPByLayer(i, entry, sl), _Digits);
+      double tp = NormalizeDouble(SellTPByLayer(TpIndexForLayer(i), entry, sl), _Digits);
+      tp = ClipTpToOppositeZone(false, entry, tp);
       string cmt = "Sell " + kind + " L" + IntegerToString(i + 1);
       bool ok = useStop
          ? trade.SellStop(lot, entry, _Symbol, sl, tp, ORDER_TIME_GTC, 0, cmt)
@@ -1705,7 +1936,7 @@ void PlaceBuyNow() {
    }
    string blockReason = "";
    if(IsTradingBlocked(blockReason, 1)) {
-      Print("Buy Now diblok: ", blockReason);
+      NotifyBlocked("Buy Now", blockReason);
       return;
    }
 
@@ -1713,7 +1944,9 @@ void PlaceBuyNow() {
 
    double entry = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double sl = GetInputValue("Buy_Stoploss");
-   double tp = GetDrawnLinePrice(PREF+"Calc_B_TP2");
+   int tpNum = (g_tpMode == TPMODE_TP3) ? 3 : 2;
+   double tp = GetDrawnLinePrice(PREF+"Calc_B_TP" + IntegerToString(tpNum));
+   tp = ClipTpToOppositeZone(true, entry, tp);
 
    if(sl <= 0.0 || sl >= entry || tp <= entry) {
       Print("Buy Now: butuh SL < Entry < TP2. SL=", sl, " Entry=", entry, " TP=", tp);
@@ -1729,7 +1962,7 @@ void PlaceBuyNow() {
    sl = NormalizeDouble(sl, _Digits);
    tp = NormalizeDouble(tp, _Digits);
    if(trade.Buy(lot, _Symbol, 0, sl, tp, "BuyNow"))
-      Print("Buy Now: Lot=", lot, ", SL=", sl, ", TP2=", tp,
+      Print("Buy Now: Lot=", lot, ", SL=", sl, ", TP", tpNum, "=", tp,
             " | posisi hari ini ", CountPositionsOpenedToday(), "/", InpMaxTradesPerDay);
    else
       Print("Failed to execute Buy order. Error: ", GetLastError());
@@ -1742,7 +1975,7 @@ void PlaceSellNow() {
    }
    string blockReason = "";
    if(IsTradingBlocked(blockReason, 1)) {
-      Print("Sell Now diblok: ", blockReason);
+      NotifyBlocked("Sell Now", blockReason);
       return;
    }
 
@@ -1750,7 +1983,9 @@ void PlaceSellNow() {
 
    double entry = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double sl = GetInputValue("Sell_Stoploss");
-   double tp = GetDrawnLinePrice(PREF+"Calc_S_TP2");
+   int tpNum = (g_tpMode == TPMODE_TP3) ? 3 : 2;
+   double tp = GetDrawnLinePrice(PREF+"Calc_S_TP" + IntegerToString(tpNum));
+   tp = ClipTpToOppositeZone(false, entry, tp);
 
    if(sl <= entry || tp >= entry || tp <= 0.0) {
       Print("Sell Now: butuh TP2 < Entry < SL. SL=", sl, " Entry=", entry, " TP=", tp);
@@ -1766,7 +2001,7 @@ void PlaceSellNow() {
    sl = NormalizeDouble(sl, _Digits);
    tp = NormalizeDouble(tp, _Digits);
    if(trade.Sell(lot, _Symbol, 0, sl, tp, "SellNow"))
-      Print("Sell Now: Lot=", lot, ", SL=", sl, ", TP2=", tp,
+      Print("Sell Now: Lot=", lot, ", SL=", sl, ", TP", tpNum, "=", tp,
             " | posisi hari ini ", CountPositionsOpenedToday(), "/", InpMaxTradesPerDay);
    else
       Print("Failed to execute Sell order. Error: ", GetLastError());
@@ -1844,7 +2079,8 @@ void InitLayout()
    g_yLot    = g_yLayers + 24;
    g_yDraw   = g_yLot + 16;
    g_yFields = g_yDraw + g_btnH + 6;
-   g_yBuy    = g_yFields + 8 * g_fieldGap + 4;
+   g_yMode   = g_yFields + 8 * g_fieldGap + 4;
+   g_yBuy    = g_yMode + g_btnH + 3;
    g_yDel    = g_yBuy + g_btnH + 3;
    g_yCloseP = g_yDel + g_btnH + 3;
    g_yCloseO = g_yCloseP + g_btnH + 3;
@@ -1882,6 +2118,10 @@ void CreateDashboard() {
       CreateLabel("LS_"+sL[i], 270, fy, sL[i], clrOrange);
       CreateEdit("Sell_"+sL[i], 370, fy + 2, 110, g_editH, "0.00");
    }
+   CreateButton("BtnTpMode", 20, g_yMode, 230, g_btnH, "TP [T]", clrTeal, clrWhite);
+   CreateButton("BtnCutProfit", 270, g_yMode, 230, g_btnH, "Cut Profit: OFF [C]", clrGray, clrWhite);
+   ApplyTpModeUI();
+   ApplyCutProfitUI();
    CreateButton("BtnBuyL", 20, g_yBuy, 230, g_btnH, "Buy Order [B]", clrBlue, clrWhite);
    CreateButton("BtnSellL", 270, g_yBuy, 230, g_btnH, "Sell Order [S]", clrOrange, clrWhite);
    CreateButton("DelBuy", 20, g_yDel, 230, g_btnH, "Del Buy [Q]", clrBlue, clrWhite);
@@ -1978,6 +2218,7 @@ int GetInitialY(string name) {
       if(name == PREF+"LS_"+sL[i] || name == PREF+"Sell_"+sL[i]) return fy;
    }
    
+   if(name == PREF+"BtnTpMode" || name == PREF+"BtnCutProfit") return g_yMode;
    if(name == PREF+"BtnBuyL" || name == PREF+"BtnSellL") return g_yBuy;
    if(name == PREF+"DelBuy" || name == PREF+"DelSell") return g_yDel;
    if(name == PREF+"ClosePos") return g_yCloseP;
