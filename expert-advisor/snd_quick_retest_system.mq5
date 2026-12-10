@@ -60,6 +60,7 @@ enum ENUM_CUT_MODE
    CUT_EMA50,
    CUT_EMA100,
    CUT_EMA200,
+   CUT_TP05,
    CUT_TP1,
    CUT_TP2,
    CUT_TP3
@@ -415,6 +416,7 @@ void ApplyCutProfitUI()
       case CUT_EMA50:  text = "Cut Profit: EMA 50 [C]";  bg = clrRed;         break;
       case CUT_EMA100: text = "Cut Profit: EMA 100 [C]"; bg = clrOrange;      break;
       case CUT_EMA200: text = "Cut Profit: EMA 200 [C]"; bg = clrBlack;       break;
+      case CUT_TP05:   text = "Cut Profit: TP0.5 [C]";   bg = clrOlive;       break;
       case CUT_TP1:    text = "Cut Profit: TP1 [C]";     bg = clrTeal;        break;
       case CUT_TP2:    text = "Cut Profit: TP2 [C]";     bg = clrMediumBlue;  break;
       case CUT_TP3:    text = "Cut Profit: TP3 [C]";     bg = clrPurple;      break;
@@ -423,7 +425,7 @@ void ApplyCutProfitUI()
    ObjectSetString(0, PREF+"BtnCutProfit", OBJPROP_TEXT, text);
    ObjectSetInteger(0, PREF+"BtnCutProfit", OBJPROP_BGCOLOR, bg);
 }
-// Urutan: OFF -> S&D -> EMA 20/50/100/200 -> TP1 -> TP2 -> TP3 -> OFF
+// Urutan: OFF -> S&D -> EMA 20/50/100/200 -> TP0.5 -> TP1 -> TP2 -> TP3 -> OFF
 void ActionToggleCutProfit()
 {
    g_cutMode = (g_cutMode == CUT_TP3) ? CUT_OFF : (ENUM_CUT_MODE)(g_cutMode + 1);
@@ -1652,12 +1654,13 @@ void ManageEmaCutProfit()
    }
 }
 
-// Tutup posisi saat harga mencapai TP1/2/3 (1R/2R/3R) dari entry & SL awalnya
+// Tutup posisi saat harga mencapai TP0.5/1/2/3 (0.5R/1R/2R/3R) dari entry & SL awalnya
 void ManageTpCutProfit()
 {
-   if(g_cutMode < CUT_TP1 || g_cutMode > CUT_TP3) return;
+   if(g_cutMode < CUT_TP05 || g_cutMode > CUT_TP3) return;
    if(GetTickCount64() - g_cutModeChangedMs < CUT_TP_DELAY_MS) return;
-   int level = (int)g_cutMode - (int)CUT_TP1 + 1;
+   double level = (g_cutMode == CUT_TP05) ? 0.5 : (double)((int)g_cutMode - (int)CUT_TP1 + 1);
+   string levelName = "TP" + DoubleToString(level, (g_cutMode == CUT_TP05) ? 1 : 0);
 
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
@@ -1686,9 +1689,9 @@ void ManageTpCutProfit()
       if(isBuy ? (mark < target) : (mark > target)) continue;
 
       if(trade.PositionClose(ticket))
-         Print("Cut profit TP", level, " @ ", DoubleToString(mark, _Digits), " ticket ", ticket);
+         Print("Cut profit ", levelName, " @ ", DoubleToString(mark, _Digits), " ticket ", ticket);
       else
-         Print("Cut profit TP", level, " gagal ticket ", ticket, ": ", trade.ResultRetcodeDescription());
+         Print("Cut profit ", levelName, " gagal ticket ", ticket, ": ", trade.ResultRetcodeDescription());
    }
 }
 
