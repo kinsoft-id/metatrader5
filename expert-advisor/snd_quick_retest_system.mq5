@@ -59,7 +59,10 @@ enum ENUM_CUT_MODE
    CUT_EMA20,
    CUT_EMA50,
    CUT_EMA100,
-   CUT_EMA200
+   CUT_EMA200,
+   CUT_TP1,
+   CUT_TP2,
+   CUT_TP3
 };
 
 #define BLOCK_WARNING "Kecilkan Resiko, Wajib Ikut Trading Rules"
@@ -70,6 +73,8 @@ ENUM_CUT_MODE g_cutMode = CUT_OFF;
 const int g_cutPeriods[4] = {20, 50, 100, 200};
 int      g_cutEmaHandle[4] = {INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE};
 double   g_cutPrevDiff = 0.0;
+ulong    g_cutModeChangedMs = 0;
+#define CUT_TP_DELAY_MS 2000 // waktu untuk lewat mode TP saat memilih dengan [C]
 datetime g_alertedCooldownUntil = 0;
 string   g_blockReason = "";
 datetime g_blockShowUntil = 0;
@@ -192,6 +197,7 @@ double FindOppositeCutPrice(const bool isBuy, const double fromPrice, const doub
 double ClipTpToOppositeZone(const bool isBuy, const double entry, const double tp);
 void   ManageOppositeZoneCutProfit();
 void   ManageEmaCutProfit();
+void   ManageTpCutProfit();
 void   UpdateHardStopLabel();
 bool   IsTradingBlocked(string &reason, const int extraPositions = 0);
 void   ActionDrawLine();
@@ -283,6 +289,7 @@ void OnTick() {
    ManagePendingOrders();
    ManageOppositeZoneCutProfit();
    ManageEmaCutProfit();
+   ManageTpCutProfit();
    CheckLossCooldown();
    UpdateLiveClock();
    ApplyQuoteVisibility();
@@ -310,6 +317,7 @@ void OnTimer()
    UpdateLiveClock();
    CheckHardDailyStop();
    ManagePendingOrders();
+   ManageTpCutProfit();
    CheckLossCooldown();
    UpdateBlockLabel();
    ChartRedraw();
@@ -407,16 +415,20 @@ void ApplyCutProfitUI()
       case CUT_EMA50:  text = "Cut Profit: EMA 50 [C]";  bg = clrRed;         break;
       case CUT_EMA100: text = "Cut Profit: EMA 100 [C]"; bg = clrOrange;      break;
       case CUT_EMA200: text = "Cut Profit: EMA 200 [C]"; bg = clrBlack;       break;
+      case CUT_TP1:    text = "Cut Profit: TP1 [C]";     bg = clrTeal;        break;
+      case CUT_TP2:    text = "Cut Profit: TP2 [C]";     bg = clrMediumBlue;  break;
+      case CUT_TP3:    text = "Cut Profit: TP3 [C]";     bg = clrPurple;      break;
       default: break;
    }
    ObjectSetString(0, PREF+"BtnCutProfit", OBJPROP_TEXT, text);
    ObjectSetInteger(0, PREF+"BtnCutProfit", OBJPROP_BGCOLOR, bg);
 }
-// Urutan: OFF -> S&D -> EMA 20 -> EMA 50 -> EMA 100 -> EMA 200 -> OFF
+// Urutan: OFF -> S&D -> EMA 20/50/100/200 -> TP1 -> TP2 -> TP3 -> OFF
 void ActionToggleCutProfit()
 {
-   g_cutMode = (g_cutMode == CUT_EMA200) ? CUT_OFF : (ENUM_CUT_MODE)(g_cutMode + 1);
+   g_cutMode = (g_cutMode == CUT_TP3) ? CUT_OFF : (ENUM_CUT_MODE)(g_cutMode + 1);
    g_cutPrevDiff = 0.0;
+   g_cutModeChangedMs = GetTickCount64();
    ApplyCutProfitUI();
    if(g_cutMode == CUT_SND && !IsSDScanning)
       Print("Cut Profit S&D butuh S&D [A] aktif.");
@@ -1614,7 +1626,7 @@ void ManageOppositeZoneCutProfit()
 // Tutup posisi yang sedang PROFIT saat harga (Bid) menyentuh / memotong EMA terpilih
 void ManageEmaCutProfit()
 {
-   if(g_cutMode < CUT_EMA20) return;
+   if(g_cutMode < CUT_EMA20 || g_cutMode > CUT_EMA200) return;
    int idx = (int)g_cutMode - (int)CUT_EMA20;
 
    double ema[1];
@@ -1637,6 +1649,46 @@ void ManageEmaCutProfit()
          Print("Cut profit sentuh EMA ", g_cutPeriods[idx], " ticket ", ticket);
       else
          Print("Cut profit EMA gagal ticket ", ticket, ": ", trade.ResultRetcodeDescription());
+   }
+}
+
+// Tutup posisi saat harga mencapai TP1/2/3 (1R/2R/3R) dari entry & SL awalnya
+void ManageTpCutProfit()
+{
+   if(g_cutMode < CUT_TP1 || g_cutMode > CUT_TP3) return;
+   if(GetTickCount64() - g_cutModeChangedMs < CUT_TP_DELAY_MS) return;
+   int level = (int)g_cutMode - (int)CUT_TP1 + 1;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(!PositionSelectByTicket(ticket)) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+
+      bool isBuy  = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      double open = PositionGetDouble(POSITION_PRICE_OPEN);
+      double sl   = PositionGetDouble(POSITION_SL);
+
+      // SL awal diambil dari order pembuka, supaya SL yang sudah digeser tidak mengubah level TP
+      ulong orderId = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      if(HistoryOrderSelect(orderId))
+      {
+         double firstSl = HistoryOrderGetDouble(orderId, ORDER_SL);
+         if(firstSl > 0.0) sl = firstSl;
+      }
+
+      double risk = isBuy ? open - sl : sl - open;
+      if(sl <= 0.0 || risk <= 0.0) continue;
+
+      double target = isBuy ? open + level * risk : open - level * risk;
+      double mark = SymbolInfoDouble(_Symbol, isBuy ? SYMBOL_BID : SYMBOL_ASK);
+      if(isBuy ? (mark < target) : (mark > target)) continue;
+
+      if(trade.PositionClose(ticket))
+         Print("Cut profit TP", level, " @ ", DoubleToString(mark, _Digits), " ticket ", ticket);
+      else
+         Print("Cut profit TP", level, " gagal ticket ", ticket, ": ", trade.ResultRetcodeDescription());
    }
 }
 
