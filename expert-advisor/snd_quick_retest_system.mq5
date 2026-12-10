@@ -31,7 +31,7 @@ input double        InpSplitLot1    = 50.0;      // Split S&D order 1 %
 input double        InpSplitLot2    = 30.0;      // Split S&D order 2 %
 input double        InpSplitLot3    = 20.0;      // Split S&D order 3 %
 input int           InpMaxTradesPerDay = 24;     // Max trades per hari (dari history)
-input int           InpMaxOpenSimultaneous = 2;  // Max posisi/order terbuka bersamaan
+input int           InpMaxOpenSimultaneous = 5;  // Max posisi/order terbuka bersamaan
 input bool          InpHardDailyStop = false;     // Hard Daily Stop (close semua + disable)
 input double        InpMaxDailyLossPercent = 2.0; // Hard stop jika Daily PnL+floating <= -%
 input int           InpPendingExpireMinutes = 60; // Cancel pending jika tidak kejemput (menit)
@@ -2100,7 +2100,7 @@ void CreateDashboard() {
    CreateObject("Panel", OBJ_RECTANGLE_LABEL, 0, 10, UI_Y, PANEL_W, PANEL_H, clrDarkSlateGray);
    
    CreateLabel("LblLayers", 20, g_yLayers, "Layers", clrOrange);
-   CreateEdit("InpLayers", 130, g_yLayers + 2, 100, g_editH, "2");
+   CreateEdit("InpLayers", 130, g_yLayers + 2, 100, g_editH, "3");
    CreateButton("BtnLotMode", 260, g_yLayers, 100, g_editH + 2, "Lot", clrDarkSlateGray, clrOrange);
    CreateEdit("InpLot", 370, g_yLayers + 2, 100, g_editH, "0.12");
    CreateCalcLotLabel();
