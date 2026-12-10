@@ -2,7 +2,7 @@
 #property version   "1.00"
 #property description "Scores breakout candles: body/ATR, upper wick, ATR expansion, consecutive bodies."
 #property indicator_chart_window
-#property indicator_buffers 7
+#property indicator_buffers 8
 #property indicator_plots   3
 
 #property indicator_label1  "Open;High;Low;Close"
@@ -38,9 +38,13 @@ double colorBuf[];
 double bullBuf[];
 double bearBuf[];
 double atrBuf[];
+double consecBuf[]; // jumlah body kuat berurutan per bar
 
 int      atrHandle = INVALID_HANDLE;
 datetime g_lastAlertBar = 0;
+ulong    g_lastPanelMs = 0;
+
+#define PANEL_REFRESH_MS 500
 
 //+------------------------------------------------------------------+
 string Prefix()
@@ -287,10 +291,12 @@ void UpdatePanel(const double bodyRatio, const bool ruleBody,
    textClr[16] = clrYellow; bgClr[16] = headerBg;
    textClr[17] = clrWhite;  bgClr[17] = scoreBg;
 
+   int oldW0 = g_colW[0], oldW1 = g_colW[1], oldW2 = g_colW[2];
    FitColumns(cells);
    for(int i = 0; i < 18; i++)
       SetCell(i / 3, i % 3, cells[i], textClr[i], bgClr[i]);
-   LayoutPanel();
+   if(g_colW[0] != oldW0 || g_colW[1] != oldW1 || g_colW[2] != oldW2)
+      LayoutPanel();
 }
 
 //+------------------------------------------------------------------+
@@ -335,6 +341,8 @@ int OnInit()
    SetIndexBuffer(5, bullBuf, INDICATOR_DATA);
    SetIndexBuffer(6, bearBuf, INDICATOR_DATA);
 
+   SetIndexBuffer(7, consecBuf, INDICATOR_CALCULATIONS);
+
    ArraySetAsSeries(openBuf, true);
    ArraySetAsSeries(highBuf, true);
    ArraySetAsSeries(lowBuf, true);
@@ -342,6 +350,7 @@ int OnInit()
    ArraySetAsSeries(colorBuf, true);
    ArraySetAsSeries(bullBuf, true);
    ArraySetAsSeries(bearBuf, true);
+   ArraySetAsSeries(consecBuf, true);
 
    PlotIndexSetInteger(1, PLOT_ARROW, 241);
    PlotIndexSetInteger(2, PLOT_ARROW, 242);
@@ -356,6 +365,7 @@ int OnInit()
    IndicatorSetString(INDICATOR_SHORTNAME, "Breakout Strength");
    IndicatorSetInteger(INDICATOR_DIGITS, _Digits);
    g_lastAlertBar = 0;
+   g_lastPanelMs = 0;
    CreatePanel();
    return(INIT_SUCCEEDED);
 }
@@ -395,18 +405,27 @@ int OnCalculate(const int rates_total,
    ArraySetAsSeries(colorBuf, true);
    ArraySetAsSeries(bullBuf, true);
    ArraySetAsSeries(bearBuf, true);
+   ArraySetAsSeries(consecBuf, true);
    ArraySetAsSeries(atrBuf, true);
 
-   int copied = CopyBuffer(atrHandle, 0, 0, rates_total, atrBuf);
-   if(copied < 2)
-      return(0);
+   // ATR belum lengkap: tunggu, supaya bar lama tidak terlewat
+   if(BarsCalculated(atrHandle) < rates_total)
+      return(prev_calculated);
 
-   if(prev_calculated == 0)
+   // Hitung semua bar saat pertama kali, selanjutnya hanya bar baru + bar 0 dan 1
+   const bool refreshAll = (prev_calculated <= 0 || prev_calculated > rates_total);
+   const int limit = refreshAll ? rates_total - 1
+                                : (int)MathMin(rates_total - prev_calculated + 1, rates_total - 1);
+   const int count = (int)MathMin(limit + 2, rates_total);
+
+   int copied = CopyBuffer(atrHandle, 0, 0, count, atrBuf);
+   if(copied < count)
+      return(prev_calculated);
+
+   if(refreshAll)
       ObjectsDeleteAll(0, Prefix() + "L_");
 
    const int need = ConsecRequired();
-   const bool refreshAll = (prev_calculated == 0);
-   int consec = 0;
 
    double panelBody = 0.0;
    double panelWick = 0.0;
@@ -422,7 +441,7 @@ int OnCalculate(const int rates_total,
    bool   closedVisible = false;
    datetime closedTime = 0;
 
-   for(int i = rates_total - 1; i >= 0; i--)
+   for(int i = limit; i >= 0; i--)
    {
       openBuf[i]  = open[i];
       highBuf[i]  = high[i];
@@ -431,9 +450,6 @@ int OnCalculate(const int rates_total,
       colorBuf[i] = 3;
       bullBuf[i]  = EMPTY_VALUE;
       bearBuf[i]  = EMPTY_VALUE;
-
-      if(i >= copied)
-         continue;
 
       double atr = atrBuf[i];
       double atrPrev = (i + 1 < copied) ? atrBuf[i + 1] : 0.0;
@@ -455,7 +471,9 @@ int OnCalculate(const int rates_total,
          ruleAtr = (atrExp >= InpAtrExpPct);
       }
 
-      consec = ruleBody ? consec + 1 : 0;
+      int prevConsec = (i + 1 < rates_total) ? (int)consecBuf[i + 1] : 0;
+      int consec = ruleBody ? prevConsec + 1 : 0;
+      consecBuf[i] = consec;
       bool ruleConsec = (consec >= need);
 
       int score = (ruleBody ? 1 : 0) + (ruleWick ? 1 : 0) + (ruleAtr ? 1 : 0) + (ruleConsec ? 1 : 0);
@@ -504,7 +522,7 @@ int OnCalculate(const int rates_total,
       }
    }
 
-   if(prev_calculated == 0)
+   if(refreshAll)
    {
       if(closedTime > 0)
          g_lastAlertBar = closedTime;
@@ -522,11 +540,17 @@ int OnCalculate(const int rates_total,
       }
    }
 
-   UpdatePanel(panelBody, panelBodyPass,
-               panelWick, panelWickPass,
-               panelExp, panelAtrPass,
-               panelConsec, panelConsecPass,
-               panelScore);
-   ChartRedraw(0);
+   // Panel dibatasi 2x per detik; bar baru langsung diperbarui
+   ulong nowMs = GetTickCount64();
+   if(refreshAll || limit > 1 || nowMs - g_lastPanelMs >= PANEL_REFRESH_MS)
+   {
+      g_lastPanelMs = nowMs;
+      UpdatePanel(panelBody, panelBodyPass,
+                  panelWick, panelWickPass,
+                  panelExp, panelAtrPass,
+                  panelConsec, panelConsecPass,
+                  panelScore);
+      ChartRedraw(0);
+   }
    return(rates_total);
 }
