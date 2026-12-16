@@ -17,7 +17,7 @@ enum ENUM_CUTPROFIT_MODE
 
 //--- Input Parameters
 input double InpBasingRatio    = 0.50; // Rasio maksimal body candle untuk Base
-input double InpImpulsiveRatio = 0.62; // Rasio minimal body candle untuk Leg In/Out
+input double InpImpulsiveRatio = 0.55; // Rasio minimal body candle untuk Leg In/Out
 input int    InpMaxBase     = 6;    // Maksimal candle base berurutan
 input bool   InpShowRBR     = true;  // Tampilkan Rally Base Rally
 input bool   InpShowDBD     = true;  // Tampilkan Drop Base Drop
@@ -27,6 +27,7 @@ input int InpMaxZones = 10; // Maksimal zona yang ditampilkan
 
 input group "--- RISK & TRANSMISSION ---"
 input double InpRiskPercent = 1.0; // Risk % dari balance per klik order (nilai awal)
+input string InpLotRatio    = "1,1,1,2,2"; // Rasio lot per layer, L1 = proximal (nilai awal)
 input ulong InpMagicNumber = 6060; // Magic Number (Harus beda tiap chart)
 input ENUM_CUTPROFIT_MODE InpCutProfitMode = CUTPROFIT_OFF; // Mode cut profit (nilai awal tombol)
 input int   InpEmaPeriod = 20; // Periode EMA untuk cut profit
@@ -66,7 +67,7 @@ void PlaceBuyPending();
 void PlaceSellPending();
 void PlaceBuyNow();
 void PlaceSellNow();
-double CalcRiskLot(const ENUM_ORDER_TYPE side, const double &prices[], const double sl, const string label);
+bool CalcRiskLots(const ENUM_ORDER_TYPE side, const double &prices[], const double sl, const string label, double &lots[]);
 void CheckCutLoss();
 int  GetInitialY(string name);
 void CreateObject(string name, ENUM_OBJECT type, int win, int x, int y, int w, int h, color clr);
@@ -98,14 +99,53 @@ void ActionToggleTpMode();
 void ApplyTpModeUI();
 bool HotkeyModifiersFree();
 void HandleHotkey(const long key);
-bool ZoneIsDemand(const string name);
-bool ZoneIsSupply(const string name);
-bool GetZonePrices(const string rectName, double &zLow, double &zHigh);
 double FindOppositeCutPrice(const bool isBuy, const double fromPrice, const double tpLimit);
 double ClipTpToOppositeZone(const bool isBuy, const double entry, const double tp);
 void ManageOppositeZoneCutProfit();
 void ManageEmaCutProfit();
 void RecalcTpIfDrawn();
+
+#define CUT_DELAY_MS 2000 // jeda setelah [C] supaya sempat lewat mode tanpa aksi
+ulong    g_cutModeChangedMs = 0;
+bool     g_buyFloorTouched = false;
+bool     g_sellCeilingTouched = false;
+datetime g_initBarTime = 0;          // CutLoss menunggu candle baru setelah EA init
+
+// Level yang dipertahankan saat ganti timeframe
+string   g_savedNames[] = {"InpLayers", "InpRisk", "InpRatio",
+                           "Buy_Floor", "Buy_Entry", "Buy_Stoploss", "Buy_CutLoss", "Buy_TP", "Buy_Area",
+                           "Sell_Ceiling", "Sell_Entry", "Sell_Stoploss", "Sell_CutLoss", "Sell_TP", "Sell_Area"};
+string   g_savedValues[];
+double   g_savedFloor = 0.0;
+double   g_savedCeiling = 0.0;
+string   g_savedSymbol = "";
+
+void SaveLevels()
+{
+   int n = ArraySize(g_savedNames);
+   ArrayResize(g_savedValues, n);
+   for(int i = 0; i < n; i++) g_savedValues[i] = ObjectGetString(0, PREF+g_savedNames[i], OBJPROP_TEXT);
+   g_savedFloor   = (ObjectFind(0, PREF+"Line_Floor") >= 0)   ? ObjectGetDouble(0, PREF+"Line_Floor", OBJPROP_PRICE)   : 0.0;
+   g_savedCeiling = (ObjectFind(0, PREF+"Line_Ceiling") >= 0) ? ObjectGetDouble(0, PREF+"Line_Ceiling", OBJPROP_PRICE) : 0.0;
+   g_savedSymbol  = _Symbol;
+}
+
+void RestoreInputs()
+{
+   for(int i = 0; i < ArraySize(g_savedValues); i++)
+      ObjectSetString(0, PREF+g_savedNames[i], OBJPROP_TEXT, g_savedValues[i]);
+}
+
+void RestoreLevels()
+{
+   RestoreInputs();
+   if(g_savedFloor <= 0.0 || g_savedCeiling <= 0.0) return;
+   CreateDrawingLines();
+   ObjectSetDouble(0, PREF+"Line_Floor", OBJPROP_PRICE, g_savedFloor);
+   ObjectSetDouble(0, PREF+"Line_Ceiling", OBJPROP_PRICE, g_savedCeiling);
+   CalculateAndDrawAll();
+   RestoreInputs(); // nilai yang diedit manual tidak boleh tertimpa hasil kalkulasi
+}
 
 //+------------------------------------------------------------------+
 //| Initialization                                                   |
@@ -126,6 +166,21 @@ int OnInit()
       TpAtOppositeEntry = InpTpAtOppositeEntry;
    }
    CreateDashboard(); 
+
+   // Ganti simbol juga REASON_CHARTCHANGE, level simbol lama tidak boleh dipakai
+   if(UninitializeReason() == REASON_CHARTCHANGE && g_savedSymbol == _Symbol)
+   {
+      if(IsSDScanning) ScanSD();
+      RestoreLevels();
+   }
+   else
+   {
+      g_buyFloorTouched = false;
+      g_sellCeilingTouched = false;
+      if(g_savedSymbol != "" && g_savedSymbol != _Symbol) IsSDScanning = false;
+   }
+   ApplyScanSDUI();
+   g_initBarTime = iTime(_Symbol, _Period, 0);
 
    EmaHasPrev = false;
    EmaHandle = iMA(_Symbol, _Period, InpEmaPeriod, 0, MODE_EMA, PRICE_CLOSE);
@@ -154,6 +209,7 @@ void OnDeinit(const int reason)
       IndicatorRelease(EmaHandle);
       EmaHandle = INVALID_HANDLE;
    }
+   if(reason == REASON_CHARTCHANGE) SaveLevels();
    ObjectsDeleteAll(0, PREF); 
    ObjectsDeleteAll(0, ZONE_PREF); // Menghapus semua kotak dan tombol S&D sekaligus
    ChartSetInteger(0, CHART_COLOR_BACKGROUND, clrWhite);
@@ -282,6 +338,7 @@ void ActionToggleCutProfit()
    else if(CutProfitMode == CUTPROFIT_SND) CutProfitMode = CUTPROFIT_EMA;
    else                                    CutProfitMode = CUTPROFIT_OFF;
    EmaHasPrev = false;
+   g_cutModeChangedMs = GetTickCount64();
    ApplyCutProfitUI();
    RecalcTpIfDrawn();
 }
@@ -488,8 +545,21 @@ void DrawNativeLabel(string name, string text, int x, int y, color clr)
 }
 
 // --- Logic S&D Scanner ---
+// Harga zona disimpan di memori: membaca objek chart satu per satu sangat lambat
+double g_supplyProximal[]; // base low zona DBD/RBD
+double g_demandProximal[]; // base high zona RBR/DBR
+
+void AddZonePrice(double &list[], const double price)
+{
+   int n = ArraySize(list);
+   ArrayResize(list, n + 1, 32);
+   list[n] = price;
+}
+
 void ScanSD() { 
    ObjectsDeleteAll(0, ZONE_PREF);
+   ArrayResize(g_supplyProximal, 0);
+   ArrayResize(g_demandProximal, 0);
    int limit = 2000; 
    int zonesFound = 0; 
    
@@ -604,6 +674,9 @@ void ScanSD() {
                ObjectSetInteger(0, btnName, OBJPROP_SELECTABLE, true);
                ObjectSetInteger(0, btnName, OBJPROP_SELECTED, false);
 
+               if(legOutUp) AddZonePrice(g_demandProximal, baseHigh);
+               else         AddZonePrice(g_supplyProximal, baseLow);
+
                zonesFound++;
             }
          }
@@ -631,30 +704,63 @@ bool IsBasing(int idx) {
 // --- Logic Trading ---
 // Lot per layer agar total loss semua layer di SL = Risk % dari balance.
 // side: ORDER_TYPE_BUY / ORDER_TYPE_SELL. Return 0 jika tidak bisa dihitung.
-double CalcRiskLot(const ENUM_ORDER_TYPE side, const double &prices[], const double sl, const string label)
+// Rasio per layer dari dashboard. Kurang dari jumlah layer: nilai terakhir diulang, lebih: diabaikan
+bool GetLotRatios(const int count, double &ratios[])
+{
+   ArrayResize(ratios, count);
+   string parts[];
+   int n = StringSplit(ObjectGetString(0, PREF+"InpRatio", OBJPROP_TEXT), ',', parts);
+   // Order tunggal (Buy/Sell Now) tidak memakai rasio
+   if(count == 1) { ratios[0] = 1.0; return true; }
+   if(n < 1) return false;
+   for(int i = 0; i < count; i++)
+   {
+      ratios[i] = StringToDouble(parts[MathMin(i, n - 1)]);
+      if(ratios[i] <= 0.0) return false;
+   }
+   return true;
+}
+
+// Lot per layer sebanding rasio, total rugi semua layer di SL maksimal Risk % dari balance
+bool CalcRiskLots(const ENUM_ORDER_TYPE side, const double &prices[], const double sl, const string label, double &lots[])
 {
    double riskPct = GetInputValue("InpRisk");
    double balance = AccountInfoDouble(ACCOUNT_BALANCE);
    if(riskPct <= 0 || balance <= 0 || sl <= 0)
    {
       Print(label, " batal: Risk %, balance, atau SL tidak valid.");
-      return 0.0;
+      return false;
    }
 
-   // Total loss jika setiap layer memakai 1.0 lot dan kena SL
-   double lossPerLot = 0.0;
-   for(int i = 0; i < ArraySize(prices); i++)
+   int count = ArraySize(prices);
+   double ratios[];
+   if(!GetLotRatios(count, ratios))
+   {
+      Print(label, " batal: Lot Ratio tidak valid, contoh yang benar: 1,1,1,2,2");
+      return false;
+   }
+
+   // Loss per 1.0 lot tiap layer jika kena SL, dan total loss berbobot rasio
+   double lossPerLot[];
+   ArrayResize(lossPerLot, count);
+   double weightedLoss = 0.0;
+   double minRatio = ratios[0];
+   double maxRatio = ratios[0];
+   for(int i = 0; i < count; i++)
    {
       double profit = 0.0;
       if(!OrderCalcProfit(side, _Symbol, 1.0, prices[i], sl, profit) || profit >= 0.0)
       {
          Print(label, " batal: risk tidak bisa dihitung, cek posisi SL ", DoubleToString(sl, _Digits),
                " terhadap harga ", DoubleToString(prices[i], _Digits));
-         return 0.0;
+         return false;
       }
-      lossPerLot -= profit;
+      lossPerLot[i] = -profit;
+      weightedLoss += lossPerLot[i] * ratios[i];
+      minRatio = MathMin(minRatio, ratios[i]);
+      maxRatio = MathMax(maxRatio, ratios[i]);
    }
-   if(lossPerLot <= 0.0) return 0.0;
+   if(weightedLoss <= 0.0) return false;
 
    double minLot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    double maxLot  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
@@ -662,22 +768,33 @@ double CalcRiskLot(const ENUM_ORDER_TYPE side, const double &prices[], const dou
    if(lotStep <= 0.0) lotStep = 0.01;
 
    double riskMoney = balance * riskPct / 100.0;
-   // Dibulatkan ke bawah supaya tidak melebihi risk
-   double lot = MathFloor(riskMoney / lossPerLot / lotStep + 1e-8) * lotStep;
-   // Jika hasilnya di bawah lot minimal, tetap pakai lot minimal
-   if(lot < minLot) lot = minLot;
-   if(maxLot > 0.0 && lot > maxLot) lot = maxLot;
-   lot = NormalizeDouble(lot, 8);
+   // Lot dasar (rasio 1), dibulatkan ke bawah supaya tidak melebihi risk
+   double unit = MathFloor(riskMoney / weightedLoss / lotStep + 1e-8) * lotStep;
+   // Lot dasar dijaga supaya perbandingan antar layer tidak rusak oleh batas lot broker
+   if(maxLot > 0.0 && unit * maxRatio > maxLot) unit = MathFloor(maxLot / maxRatio / lotStep + 1e-8) * lotStep;
+   if(unit * minRatio < minLot) unit = MathCeil(minLot / minRatio / lotStep - 1e-8) * lotStep;
 
-   double actualRisk = lot * lossPerLot;
+   ArrayResize(lots, count);
+   double actualRisk = 0.0;
+   string lotList = "";
+   for(int i = 0; i < count; i++)
+   {
+      double lot = MathFloor(unit * ratios[i] / lotStep + 1e-8) * lotStep;
+      if(lot < minLot) lot = minLot;
+      if(maxLot > 0.0 && lot > maxLot) lot = maxLot;
+      lots[i] = NormalizeDouble(lot, 8);
+      actualRisk += lots[i] * lossPerLot[i];
+      lotList += (i > 0 ? " / " : "") + DoubleToString(lots[i], 2);
+   }
+
    string currency = AccountInfoString(ACCOUNT_CURRENCY);
-   Print(label, ": lot ", DoubleToString(lot, 2), " x ", ArraySize(prices), " order, estimasi risk ",
+   Print(label, ": lot ", lotList, " (", count, " order), estimasi risk ",
          DoubleToString(actualRisk, 2), " ", currency, " (", DoubleToString(actualRisk / balance * 100.0, 2),
          "%), setting ", DoubleToString(riskPct, 2), "%");
    if(actualRisk > riskMoney + 0.005)
       Print(label, " PERINGATAN: lot minimal membuat risk melebihi setting.");
 
-   return lot;
+   return true;
 }
 
 // Buy Pending: layer di bawah Ask = Buy Limit, di atas Ask = Buy Stop
@@ -697,8 +814,8 @@ void PlaceBuyPending()
    ArrayResize(prices, layers);
    for(int i=0; i<layers; i++) prices[i] = NormalizeDouble(entry - (step * i), _Digits);
 
-   double lot = CalcRiskLot(ORDER_TYPE_BUY, prices, sl, "Buy Pending");
-   if(lot <= 0) return;
+   double lots[];
+   if(!CalcRiskLots(ORDER_TYPE_BUY, prices, sl, "Buy Pending", lots)) return;
 
    for(int i=0; i<layers; i++)
    {
@@ -706,8 +823,8 @@ void PlaceBuyPending()
       bool isLimit = (price < SymbolInfoDouble(_Symbol, SYMBOL_ASK));
       string kind = isLimit ? "Buy Limit" : "Buy Stop";
       string comment = kind + " L" + IntegerToString(i+1);
-      bool sent = isLimit ? trade.BuyLimit(lot, price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment)
-                          : trade.BuyStop(lot, price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment);
+      bool sent = isLimit ? trade.BuyLimit(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment)
+                          : trade.BuyStop(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment);
       if(!sent)
          Print(comment, " @ ", DoubleToString(price, _Digits), " gagal: ", trade.ResultRetcodeDescription());
    }
@@ -730,8 +847,8 @@ void PlaceSellPending()
    ArrayResize(prices, layers);
    for(int i=0; i<layers; i++) prices[i] = NormalizeDouble(entry + (step * i), _Digits);
 
-   double lot = CalcRiskLot(ORDER_TYPE_SELL, prices, sl, "Sell Pending");
-   if(lot <= 0) return;
+   double lots[];
+   if(!CalcRiskLots(ORDER_TYPE_SELL, prices, sl, "Sell Pending", lots)) return;
 
    for(int i=0; i<layers; i++)
    {
@@ -739,8 +856,8 @@ void PlaceSellPending()
       bool isLimit = (price > SymbolInfoDouble(_Symbol, SYMBOL_BID));
       string kind = isLimit ? "Sell Limit" : "Sell Stop";
       string comment = kind + " L" + IntegerToString(i+1);
-      bool sent = isLimit ? trade.SellLimit(lot, price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment)
-                          : trade.SellStop(lot, price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment);
+      bool sent = isLimit ? trade.SellLimit(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment)
+                          : trade.SellStop(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment);
       if(!sent)
          Print(comment, " @ ", DoubleToString(price, _Digits), " gagal: ", trade.ResultRetcodeDescription());
    }
@@ -768,9 +885,9 @@ void PlaceBuyNow()
    }
    double prices[1];
    prices[0] = ask;
-   double lot = CalcRiskLot(ORDER_TYPE_BUY, prices, sl, "Buy Now");
-   if(lot <= 0) return;
-   if(!trade.Buy(lot, _Symbol, ask, sl, tp, "Buy Now"))
+   double lots[];
+   if(!CalcRiskLots(ORDER_TYPE_BUY, prices, sl, "Buy Now", lots)) return;
+   if(!trade.Buy(lots[0], _Symbol, ask, sl, tp, "Buy Now"))
       Print("Buy Now gagal: ", trade.ResultRetcodeDescription());
 }
 
@@ -796,9 +913,9 @@ void PlaceSellNow()
    }
    double prices[1];
    prices[0] = bid;
-   double lot = CalcRiskLot(ORDER_TYPE_SELL, prices, sl, "Sell Now");
-   if(lot <= 0) return;
-   if(!trade.Sell(lot, _Symbol, bid, sl, tp, "Sell Now"))
+   double lots[];
+   if(!CalcRiskLots(ORDER_TYPE_SELL, prices, sl, "Sell Now", lots)) return;
+   if(!trade.Sell(lots[0], _Symbol, bid, sl, tp, "Sell Now"))
       Print("Sell Now gagal: ", trade.ResultRetcodeDescription());
 }
 
@@ -819,35 +936,39 @@ void CheckCutLoss()
    
    // --- LOGIKA BUY ---
    // 1. Cut Loss Standar (Jika harga tembus ke bawah CutLoss Line) - Menyertakan InpMagicNumber
-   if(bCL > 0 && lastClose < bCL) { 
+   // Candle [1] baru dipakai setelah ada candle yang close sejak EA init / ganti timeframe
+   datetime curBar = iTime(_Symbol, _Period, 0);
+   if(g_initBarTime == 0) g_initBarTime = curBar;
+   bool clReady = (curBar != g_initBarTime && lastClose > 0);
+   if(closePrice <= 0) return;
+
+   if(clReady && bCL > 0 && lastClose < bCL) { 
       ClosePositionsByType(POSITION_TYPE_BUY, InpMagicNumber); 
    }
    // 2. Cut Profit/BEP (Jika harga sudah menyentuh Floor, lalu balik ke Entry awal)
-   static bool buyFloorTouched = false;
-   if(closePrice <= bFloor && bFloor > 0) buyFloorTouched = true; 
+   if(closePrice <= bFloor && bFloor > 0) g_buyFloorTouched = true; 
    
    double bTP = GetInputValue("Buy_TP");
    double sTP = GetInputValue("Sell_TP");
    if(bTP <= 0.0) bTP = tp;
    if(sTP <= 0.0) sTP = tp;
 
-   if(buyFloorTouched && closePrice >= bTP) {
+   if(g_buyFloorTouched && bFloor > 0 && bTP > 0 && closePrice >= bTP) {
       ClosePositionsByType(POSITION_TYPE_BUY, InpMagicNumber);
-      buyFloorTouched = false; // Reset flag setelah close
+      g_buyFloorTouched = false; // Reset flag setelah close
    }
 
    // --- LOGIKA SELL ---
    // 1. Cut Loss Standar (Jika harga tembus ke atas CutLoss Line) - Menyertakan InpMagicNumber
-   if(sCL > 0 && lastClose > sCL) { 
+   if(clReady && sCL > 0 && lastClose > sCL) { 
       ClosePositionsByType(POSITION_TYPE_SELL, InpMagicNumber); 
    }
    // 2. Cut Profit/BEP (Jika harga sudah menyentuh Ceiling, lalu balik ke Entry awal)
-   static bool sellCeilingTouched = false;
-   if(closePrice >= sCeiling && sCeiling > 0) sellCeilingTouched = true;
+   if(closePrice >= sCeiling && sCeiling > 0) g_sellCeilingTouched = true;
    
-   if(sellCeilingTouched && closePrice <= sTP) {
+   if(g_sellCeilingTouched && sCeiling > 0 && sTP > 0 && closePrice <= sTP) {
       ClosePositionsByType(POSITION_TYPE_SELL, InpMagicNumber);
-      sellCeilingTouched = false; // Reset flag setelah close
+      g_sellCeilingTouched = false; // Reset flag setelah close
    }
    
    // --- PERBAIKAN RESET FLAG MULTI-CHART ---
@@ -864,8 +985,8 @@ void CheckCutLoss()
    
    // Reset flag jika khusus chart dengan Magic Number ini tidak punya posisi lagi
    if(activePositionsThisChart == 0) {
-      buyFloorTouched = false;
-      sellCeilingTouched = false;
+      g_buyFloorTouched = false;
+      g_sellCeilingTouched = false;
    }
 }
 
@@ -955,6 +1076,9 @@ void CreateDashboard() {
    
    CreateLabel("LblRisk", sellColumnX, UI_Y+12, "Risk %:", clrOrange);
    CreateEdit("InpRisk", sellColumnX + 110, UI_Y+18, editW, 25, DoubleToString(InpRiskPercent, 2));
+   
+   CreateLabel("LblRatio", 20, UI_Y+45, "Lot Ratio:", clrOrange);
+   CreateEdit("InpRatio", 130, UI_Y+48, sellColumnX + 110 + editW - 130, 25, InpLotRatio); // sampai tepi kanan kolom Sell
    
    CreateButton("BtnDraw", 20, UI_Y+80, 230, 30, "Draw Line [D]", clrPurple, clrWhite);
    CreateButton("BtnScanSD", sellColumnX, UI_Y+80, 230, 30, "Scan S&D [A]", clrDarkGreen, clrWhite);
@@ -1086,55 +1210,24 @@ void RecalcTpIfDrawn()
       CalculateAndDrawAll();
 }
 
-bool ZoneIsDemand(const string name)
-{
-   return (StringFind(name, "_RBR_") >= 0 || StringFind(name, "_DBR_") >= 0);
-}
-
-bool ZoneIsSupply(const string name)
-{
-   return (StringFind(name, "_DBD_") >= 0 || StringFind(name, "_RBD_") >= 0);
-}
-
-bool GetZonePrices(const string rectName, double &zLow, double &zHigh)
-{
-   double p1 = ObjectGetDouble(0, rectName, OBJPROP_PRICE, 0);
-   double p2 = ObjectGetDouble(0, rectName, OBJPROP_PRICE, 1);
-   zLow  = MathMin(p1, p2);
-   zHigh = MathMax(p1, p2);
-   return (zLow > 0.0 && zHigh > zLow);
-}
-
 // Buy: supply proximal (base low). Sell: demand proximal (base high).
 double FindOppositeCutPrice(const bool isBuy, const double fromPrice, const double tpLimit)
 {
    double cut = 0.0;
-   int total = ObjectsTotal(0, 0, OBJ_RECTANGLE);
-   for(int i = 0; i < total; i++)
+   if(isBuy)
    {
-      string name = ObjectName(0, i, 0, OBJ_RECTANGLE);
-      if(StringFind(name, ZONE_PREF) != 0) continue;
-
-      double zLow = 0.0, zHigh = 0.0;
-      if(!GetZonePrices(name, zLow, zHigh)) continue;
-
-      if(isBuy)
+      for(int i = ArraySize(g_supplyProximal) - 1; i >= 0; i--)
       {
-         if(!ZoneIsSupply(name)) continue;
-         double proximal = zLow;
-         if(proximal > fromPrice && proximal < tpLimit)
-         {
-            if(cut == 0.0 || proximal < cut) cut = proximal;
-         }
+         double proximal = g_supplyProximal[i];
+         if(proximal > fromPrice && proximal < tpLimit && (cut == 0.0 || proximal < cut)) cut = proximal;
       }
-      else
+   }
+   else
+   {
+      for(int i = ArraySize(g_demandProximal) - 1; i >= 0; i--)
       {
-         if(!ZoneIsDemand(name)) continue;
-         double proximal = zHigh;
-         if(proximal < fromPrice && proximal > tpLimit)
-         {
-            if(cut == 0.0 || proximal > cut) cut = proximal;
-         }
+         double proximal = g_demandProximal[i];
+         if(proximal < fromPrice && proximal > tpLimit && (cut == 0.0 || proximal > cut)) cut = proximal;
       }
    }
    return cut;
@@ -1157,6 +1250,7 @@ void ManageOppositeZoneCutProfit()
 {
    if(CutProfitMode != CUTPROFIT_SND) return;
    if(!IsSDScanning) return;
+   if(GetTickCount64() - g_cutModeChangedMs < CUT_DELAY_MS) return;
 
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
@@ -1200,6 +1294,7 @@ void ManageOppositeZoneCutProfit()
 void ManageEmaCutProfit()
 {
    if(CutProfitMode != CUTPROFIT_EMA) return;
+   if(GetTickCount64() - g_cutModeChangedMs < CUT_DELAY_MS) return;
 
    double ema[1];
    if(CopyBuffer(EmaHandle, 0, 0, 1, ema) != 1) return;
@@ -1240,6 +1335,8 @@ int GetInitialY(string name) {
    if(name == PREF+"Panel") return UI_Y;
    if(name == PREF+"LblLayers" || name == PREF+"LblRisk") return UI_Y + 12;
    if(name == PREF+"InpLayers" || name == PREF+"InpRisk") return UI_Y + 18;
+   if(name == PREF+"LblRatio") return UI_Y + 45;
+   if(name == PREF+"InpRatio") return UI_Y + 48;
    if(name == PREF+"BtnDraw" || name == PREF+"BtnScanSD") return UI_Y + 80;
    if(name == PREF+"HdrBuy" || name == PREF+"HdrSell") return UI_Y + 130;
    if(name == PREF+"Lbl_Buy_Area_Width" || name == PREF+"Lbl_Sell_Area_Width") return 140;
