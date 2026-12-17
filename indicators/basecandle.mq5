@@ -1,10 +1,38 @@
 #property indicator_chart_window
-#property indicator_plots 0
+#property indicator_buffers 5
+#property indicator_plots   1
+
+#property indicator_label1  "Open;High;Low;Close"
+#property indicator_type1   DRAW_COLOR_CANDLES
+#property indicator_color1  clrLimeGreen,clrRed
+#property indicator_style1  STYLE_SOLID
+#property indicator_width1  1
 
 input group "Base Candle Settings"
-input double InpBodyPercent = 63.0;      
+input double InpBodyPercent = 30.0;      
 input color  InpBoxColor    = clrYellow; 
 input int    InpOpacity     = 150;       
+input color  InpBullColor   = clrLimeGreen; // Warna candle base bullish
+input color  InpBearColor   = clrRed;       // Warna candle base bearish
+
+double openBuf[];
+double highBuf[];
+double lowBuf[];
+double closeBuf[];
+double colorBuf[];
+
+int OnInit() {
+   SetIndexBuffer(0, openBuf, INDICATOR_DATA);
+   SetIndexBuffer(1, highBuf, INDICATOR_DATA);
+   SetIndexBuffer(2, lowBuf, INDICATOR_DATA);
+   SetIndexBuffer(3, closeBuf, INDICATOR_DATA);
+   SetIndexBuffer(4, colorBuf, INDICATOR_COLOR_INDEX);
+
+   PlotIndexSetDouble(0, PLOT_EMPTY_VALUE, 0.0);
+   PlotIndexSetInteger(0, PLOT_LINE_COLOR, 0, InpBullColor);
+   PlotIndexSetInteger(0, PLOT_LINE_COLOR, 1, InpBearColor);
+   return(INIT_SUCCEEDED);
+}
 
 void OnDeinit(const int reason) {
    ObjectsDeleteAll(0, "BaseBox_");
@@ -24,7 +52,16 @@ int OnCalculate(const int rates_total, const int prev_calculated, const datetime
 
       string objName = "BaseBox_" + (string)time[i];
 
-      if(currentPercent <= InpBodyPercent && range > 0)
+      bool isBase = (currentPercent <= InpBodyPercent && range > 0);
+
+      // Bar non-base dikosongkan (0.0) sehingga candle asli chart yang tampil
+      openBuf[i]  = isBase ? open[i]  : 0.0;
+      highBuf[i]  = isBase ? high[i]  : 0.0;
+      lowBuf[i]   = isBase ? low[i]   : 0.0;
+      closeBuf[i] = isBase ? close[i] : 0.0;
+      colorBuf[i] = (close[i] >= open[i]) ? 0 : 1;
+
+      if(isBase)
       {
          // Gunakan time[i] sebagai titik kiri dan time[i+1] sebagai titik kanan
          // Jika bar terakhir, kita gunakan perkiraan waktu bar berikutnya
@@ -56,6 +93,11 @@ int OnCalculate(const int rates_total, const int prev_calculated, const datetime
          ObjectDelete(0, objName);
       }
    }
+   // Bar berjalan belum dinilai
+   int last = rates_total - 1;
+   if(last >= 0)
+      openBuf[last] = highBuf[last] = lowBuf[last] = closeBuf[last] = 0.0;
+
    ChartRedraw(0);
    return(rates_total);
 }

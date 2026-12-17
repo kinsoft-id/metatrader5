@@ -14,7 +14,13 @@ input bool   InpShowDBD     = true;  // Tampilkan Drop Base Drop
 input bool   InpShowDBR     = true;  // Tampilkan Drop Base Rally
 input bool   InpShowRBD     = true;  // Tampilkan Rally Base Drop
 input int InpMaxZones = 10; // Maksimal zona yang ditampilkan
-input bool InpUseEmaFilter = true; // Filter EMA 50 vs 200 untuk auto limit
+enum ENUM_EMA_FILTER_MODE
+{
+   EMAFILTER_OFF  = 0, // Off
+   EMAFILTER_ON   = 1, // On
+   EMAFILTER_AUTO = 2  // Auto Limit Saja
+};
+input ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter EMA cepat vs lambat
 input int  InpEmaFast = 50;        // EMA cepat
 input int  InpEmaSlow = 200;       // EMA lambat
 
@@ -217,6 +223,7 @@ void   ApplyAutoTypeUI(const string btn, const bool on, const string typeName, c
 void   ApplyAllAutoUI();
 bool   AutoEnabledForType(const string type);
 bool   EmaFilterAllows(const string type, string &reason);
+bool   EmaFilterAllowsEntry(const bool isBuy, string &reason);
 bool   HotkeyModifiersFree();
 void   HandleHotkey(const long key);
 
@@ -453,7 +460,7 @@ bool AutoEnabledForType(const string type)
 
 bool EmaFilterAllows(const string type, string &reason)
 {
-   if(!InpUseEmaFilter) return true;
+   if(InpEmaFilterMode == EMAFILTER_OFF) return true;
    if(g_emaFastHandle == INVALID_HANDLE || g_emaSlowHandle == INVALID_HANDLE)
    {
       reason = "handle EMA tidak valid";
@@ -483,6 +490,17 @@ bool EmaFilterAllows(const string type, string &reason)
    reason = "EMA " + IntegerToString(InpEmaFast) + (bull ? " di atas " : " di bawah ")
           + IntegerToString(InpEmaSlow) + " (hanya "
           + (bull ? "RBR/DBR" : "DBD/RBD") + ")";
+   return false;
+}
+// Untuk entry manual (Buy/Sell Order dan Now): hanya berlaku di mode On
+bool EmaFilterAllowsEntry(const bool isBuy, string &reason)
+{
+   if(InpEmaFilterMode != EMAFILTER_ON) return true;
+   if(EmaFilterAllows(isBuy ? "RBR" : "DBD", reason)) return true;
+
+   // Ganti keterangan tipe zona menjadi arah entry
+   StringReplace(reason, "(hanya RBR/DBR)", "(hanya Buy)");
+   StringReplace(reason, "(hanya DBD/RBD)", "(hanya Sell)");
    return false;
 }
 void ApplyAutoTypeUI(const string btn, const bool on, const string typeName, const string key)
@@ -1846,6 +1864,10 @@ void PlaceBuyOrder() {
       NotifyBlocked("Buy Order", blockReason);
       return;
    }
+   if(!EmaFilterAllowsEntry(true, blockReason)) {
+      NotifyBlocked("Buy Order", blockReason);
+      return;
+   }
    CalculateAndDrawAll();
 
    double proximal = GetInputValue("Buy_Entry");
@@ -1912,6 +1934,10 @@ void PlaceSellOrder() {
    string blockReason = "";
    int layers = GetLayerCount();
    if(IsTradingBlocked(blockReason, layers)) {
+      NotifyBlocked("Sell Order", blockReason);
+      return;
+   }
+   if(!EmaFilterAllowsEntry(false, blockReason)) {
       NotifyBlocked("Sell Order", blockReason);
       return;
    }
@@ -1994,6 +2020,10 @@ void PlaceBuyNow() {
       NotifyBlocked("Buy Now", blockReason);
       return;
    }
+   if(!EmaFilterAllowsEntry(true, blockReason)) {
+      NotifyBlocked("Buy Now", blockReason);
+      return;
+   }
 
    CalculateAndDrawAll();
 
@@ -2030,6 +2060,10 @@ void PlaceSellNow() {
    }
    string blockReason = "";
    if(IsTradingBlocked(blockReason, 1)) {
+      NotifyBlocked("Sell Now", blockReason);
+      return;
+   }
+   if(!EmaFilterAllowsEntry(false, blockReason)) {
       NotifyBlocked("Sell Now", blockReason);
       return;
    }
