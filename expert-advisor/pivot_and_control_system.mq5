@@ -28,13 +28,24 @@ input int InpMaxZones = 10; // Maksimal zona yang ditampilkan
 input group "--- RISK & TRANSMISSION ---"
 input double InpRiskPercent = 1.0; // Risk % dari balance per klik order (nilai awal)
 input string InpLotRatio    = "1,1,1,2,2"; // Rasio lot per layer, L1 = proximal (nilai awal)
+input int    InpMaxTradesPerDay = 24;      // Max trades per hari (dari history, 0 = OFF)
+input bool   InpHardDailyStop = false;     // Hard Daily Stop (close semua + disable)
+input double InpMaxDailyLossPercent = 2.0; // Hard stop jika Daily PnL+floating <= -%
+input int    InpLossStreakLimit = 2;       // Jumlah loss berurutan pemicu jeda (0 = OFF)
+input int    InpLossCooldownMinutes = 15;  // Lama jeda setelah loss berurutan (menit)
+input int    InpLossGroupSeconds = 5;      // Close dalam X detik = 1 hasil (0 = per posisi)
 input ulong InpMagicNumber = 6060; // Magic Number (Harus beda tiap chart)
 input ENUM_CUTPROFIT_MODE InpCutProfitMode = CUTPROFIT_OFF; // Mode cut profit (nilai awal tombol)
 input int   InpEmaPeriod = 20; // Periode EMA untuk cut profit
 input bool  InpTpAtOppositeEntry = false; // TP Pending di Entry opposite (nilai awal tombol)
 
 
+#define BLOCK_WARNING "Kecilkan Resiko, Wajib Ikut Trading Rules"
+
 CTrade trade;
+datetime g_alertedCooldownUntil = 0;
+string   g_blockReason = "";
+datetime g_blockShowUntil = 0;
 // Di bagian atas (ubah variabel global menjadi tanpa nilai instan dahulu)
 string PREF;
 string ZONE_PREF;
@@ -147,9 +158,509 @@ void RestoreLevels()
    RestoreInputs(); // nilai yang diedit manual tidak boleh tertimpa hasil kalkulasi
 }
 
+//--- Plan: satu klik Buy/Sell Pending. Level plan dikunci saat order dibuat,
+//--- jadi garis Floor/Ceiling bebas digeser untuk plan berikutnya.
+//--- Komentar order "PC|<id>|<layer>/<jumlah>", level disimpan di Global Variable terminal.
+#define PLAN_TAG "PC|"
+
+struct PlanState
+{
+   long     id;
+   bool     isBuy;
+   bool     distalOpen; // layer terakhir (paling distal) sudah jadi posisi
+   datetime firstTime;  // waktu posisi pertama dibuka
+};
+
+long g_lastPlanId = 0;
+
+string PlanKey(const long id, const string field)
+{
+   return "PC_" + IntegerToString(InpMagicNumber) + "_" + IntegerToString(id) + "_" + field;
+}
+
+double PlanValue(const long id, const string field)
+{
+   string key = PlanKey(id, field);
+   return GlobalVariableCheck(key) ? GlobalVariableGet(key) : 0.0;
+}
+
+// proximal 0 = aturan close di entry proximal tidak dipakai
+long NewPlan(const double proximal, const double cutLoss)
+{
+   long id = (long)TimeCurrent();
+   if(id <= g_lastPlanId) id = g_lastPlanId + 1;
+   g_lastPlanId = id;
+   GlobalVariableSet(PlanKey(id, "E"), proximal);
+   GlobalVariableSet(PlanKey(id, "CL"), cutLoss);
+   return id;
+}
+
+string PlanComment(const long id, const int layer, const int count)
+{
+   return PLAN_TAG + IntegerToString(id) + "|" + IntegerToString(layer) + "/" + IntegerToString(count);
+}
+
+bool ParsePlanComment(const string comment, long &id, int &layer, int &count)
+{
+   if(StringFind(comment, PLAN_TAG) != 0) return false;
+   string parts[], nums[];
+   if(StringSplit(comment, '|', parts) != 3) return false;
+   if(StringSplit(parts[2], '/', nums) != 2) return false;
+   id    = StringToInteger(parts[1]);
+   layer = (int)StringToInteger(nums[0]);
+   count = (int)StringToInteger(nums[1]);
+   return (id > 0 && layer > 0 && count > 0);
+}
+
+// Tutup posisi plan. Layer terakhir ditutup paling akhir, supaya kalau ada yang gagal dicoba lagi
+void ClosePlan(const long planId, const string reason)
+{
+   bool allClosed = true;
+   for(int pass = 0; pass < 2; pass++)
+   {
+      if(pass == 1 && !allClosed) break;
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+      {
+         ulong ticket = PositionGetTicket(i);
+         if(!PositionSelectByTicket(ticket)) continue;
+         if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+         if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+         long id; int layer, count;
+         if(!ParsePlanComment(PositionGetString(POSITION_COMMENT), id, layer, count) || id != planId) continue;
+         if((layer == count) != (pass == 1)) continue;
+
+         if(trade.PositionClose(ticket))
+            Print(reason, " plan ", planId, " layer ", layer, " ticket ", ticket);
+         else
+         {
+            allClosed = false;
+            Print(reason, " gagal ticket ", ticket, ": ", trade.ResultRetcodeDescription());
+         }
+      }
+   }
+
+   // Sisa pending order plan ini ikut dihapus
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = OrderGetTicket(i);
+      if(!OrderSelect(ticket)) continue;
+      if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      if((ulong)OrderGetInteger(ORDER_MAGIC) != InpMagicNumber) continue;
+      long id; int layer, count;
+      if(ParsePlanComment(OrderGetString(ORDER_COMMENT), id, layer, count) && id == planId)
+         trade.OrderDelete(ticket);
+   }
+}
+
+void ManagePlans()
+{
+   PlanState plans[];
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(!PositionSelectByTicket(ticket)) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+      long id; int layer, count;
+      if(!ParsePlanComment(PositionGetString(POSITION_COMMENT), id, layer, count)) continue;
+
+      int n = ArraySize(plans), k = 0;
+      while(k < n && plans[k].id != id) k++;
+      if(k == n)
+      {
+         ArrayResize(plans, n + 1);
+         plans[k].id = id;
+         plans[k].isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+         plans[k].distalOpen = false;
+         plans[k].firstTime = (datetime)PositionGetInteger(POSITION_TIME);
+      }
+      if(count > 1 && layer == count) plans[k].distalOpen = true;
+      plans[k].firstTime = (datetime)MathMin((long)plans[k].firstTime, PositionGetInteger(POSITION_TIME));
+   }
+
+   datetime curBar  = iTime(_Symbol, _Period, 0);
+   double lastClose = iClose(_Symbol, _Period, 1);
+   for(int k = 0; k < ArraySize(plans); k++)
+   {
+      bool isBuy = plans[k].isBuy;
+      double proximal = PlanValue(plans[k].id, "E");
+      double cutLoss  = PlanValue(plans[k].id, "CL");
+      double mark = SymbolInfoDouble(_Symbol, isBuy ? SYMBOL_BID : SYMBOL_ASK);
+
+      if(plans[k].distalOpen && proximal > 0 && mark > 0 && (isBuy ? mark >= proximal : mark <= proximal))
+      {
+         ClosePlan(plans[k].id, "Close di entry proximal");
+         continue;
+      }
+
+      // Hanya candle yang close setelah posisi dibuka (dan setelah EA init / ganti timeframe)
+      bool clReady = (curBar != g_initBarTime && curBar > plans[k].firstTime && lastClose > 0);
+      if(clReady && cutLoss > 0 && (isBuy ? lastClose < cutLoss : lastClose > cutLoss))
+         ClosePlan(plans[k].id, "CutLoss");
+   }
+}
+
 //+------------------------------------------------------------------+
 //| Initialization                                                   |
 //+------------------------------------------------------------------+
+//--- Batas risiko harian, jeda loss beruntun & countdown candle ---
+datetime ServerNow()
+{
+   datetime t = TimeTradeServer();
+   if(t <= 0) t = TimeGMT();
+   if(t <= 0) t = TimeCurrent();
+   return t;
+}
+
+int TodayKey()
+{
+   MqlDateTime dt;
+   TimeToStruct(ServerNow(), dt);
+   return dt.year * 10000 + dt.mon * 100 + dt.day;
+}
+
+datetime DayStartTime()
+{
+   MqlDateTime dt;
+   TimeToStruct(ServerNow(), dt);
+   dt.hour = 0;
+   dt.min  = 0;
+   dt.sec  = 0;
+   return StructToTime(dt);
+}
+
+string GVDayName()     { return "PIVOT_DAY_" + IntegerToString(InpMagicNumber); }
+string GVStartEqName() { return "PIVOT_STARTEQ_" + IntegerToString(InpMagicNumber); }
+string GVHaltName()    { return "PIVOT_HALT_" + IntegerToString(InpMagicNumber); }
+
+void EnsureDayState()
+{
+   int today = TodayKey();
+   string dayName = GVDayName();
+   if(!GlobalVariableCheck(dayName) || (int)GlobalVariableGet(dayName) != today)
+   {
+      int haltDay = GlobalVariableCheck(GVHaltName()) ? (int)GlobalVariableGet(GVHaltName()) : 0;
+      GlobalVariableSet(dayName, (double)today);
+      GlobalVariableSet(GVStartEqName(), AccountInfoDouble(ACCOUNT_EQUITY));
+      if(haltDay != 0 && haltDay != today)
+      {
+         GlobalVariableSet(GVHaltName(), 0.0);
+         Print("Hard Daily Stop reset. Trading aktif lagi (hari baru server 00:00).");
+      }
+   }
+}
+
+int CountPositionsOpenedToday()
+{
+   datetime from = DayStartTime();
+   int count = 0;
+   if(!HistorySelect(from, ServerNow()))
+      return 0;
+
+   int total = HistoryDealsTotal();
+   for(int i = 0; i < total; i++)
+   {
+      ulong ticket = HistoryDealGetTicket(i);
+      if(ticket == 0) continue;
+      if(HistoryDealGetString(ticket, DEAL_SYMBOL) != _Symbol) continue;
+      if((ulong)HistoryDealGetInteger(ticket, DEAL_MAGIC) != InpMagicNumber) continue;
+
+      long dtype = HistoryDealGetInteger(ticket, DEAL_TYPE);
+      if(dtype != DEAL_TYPE_BUY && dtype != DEAL_TYPE_SELL) continue;
+
+      long entry = HistoryDealGetInteger(ticket, DEAL_ENTRY);
+      if(entry != DEAL_ENTRY_IN && entry != DEAL_ENTRY_INOUT) continue;
+
+      count++;
+   }
+   return count;
+}
+
+bool WouldExceedDailyPositionLimit(const int extraPositions, string &reason)
+{
+   if(InpMaxTradesPerDay <= 0) return false;
+   int trades = CountPositionsOpenedToday();
+   if(trades + extraPositions <= InpMaxTradesPerDay) return false;
+   reason = "Max trades per hari: " + IntegerToString(trades) + "/"
+          + IntegerToString(InpMaxTradesPerDay) + " (mau tambah " + IntegerToString(extraPositions) + ")";
+   return true;
+}
+
+double GetDailyPnLPercent()
+{
+   EnsureDayState();
+   double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+   double startEq = GlobalVariableCheck(GVStartEqName()) ? GlobalVariableGet(GVStartEqName()) : 0.0;
+   if(startEq <= 0.0) startEq = equity;
+   if(startEq <= 0.0) return 0.0;
+   return (equity - startEq) / startEq * 100.0;
+}
+
+bool IsHardStopActive()
+{
+   if(!InpHardDailyStop) return false;
+   EnsureDayState();
+   if(!GlobalVariableCheck(GVHaltName())) return false;
+   return ((int)GlobalVariableGet(GVHaltName()) == TodayKey());
+}
+
+void FlattenAccount()
+{
+   for(int pass = 0; pass < 3; pass++)
+   {
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+      {
+         ulong t = PositionGetTicket(i);
+         if(!PositionSelectByTicket(t)) continue;
+         if(!trade.PositionClose(t))
+            Print("Hard Daily Stop: gagal close posisi #", t, " ", trade.ResultRetcodeDescription());
+      }
+      for(int i = OrdersTotal() - 1; i >= 0; i--)
+      {
+         ulong t = OrderGetTicket(i);
+         if(!OrderSelect(t)) continue;
+         if(!trade.OrderDelete(t))
+            Print("Hard Daily Stop: gagal hapus order #", t, " ", trade.ResultRetcodeDescription());
+      }
+   }
+}
+
+void UpdateStatusLabel()
+{
+   double pct = GetDailyPnLPercent();
+   int trades = CountPositionsOpenedToday();
+   string posTxt = "  |  trades " + IntegerToString(trades) + "/" + IntegerToString(InpMaxTradesPerDay);
+   string txt;
+   color clr;
+   if(IsHardStopActive())
+   {
+      txt = "HARD STOP " + DoubleToString(pct, 2) + "%  | OFF s/d 00:00" + posTxt;
+      clr = clrOrangeRed;
+   }
+   else
+   {
+      txt = "Daily PnL " + DoubleToString(pct, 2) + "%  (incl. floating)" + posTxt;
+      if(InpMaxTradesPerDay > 0 && trades >= InpMaxTradesPerDay) clr = clrOrangeRed;
+      else if(InpHardDailyStop && pct <= -InpMaxDailyLossPercent * 0.7) clr = clrOrange;
+      else if(pct < 0.0) clr = clrDarkOrange;
+      else clr = clrForestGreen;
+   }
+   DrawNativeLabel(PREF + "HardStop", txt, (PANEL_W + 20), 25, clr);
+}
+
+void TriggerHardDailyStop(const double pnlPct)
+{
+   bool firstTrigger = !IsHardStopActive();
+   GlobalVariableSet(GVHaltName(), (double)TodayKey());
+   FlattenAccount();
+   UpdateStatusLabel();
+   if(firstTrigger)
+   {
+      string msg = "HARD DAILY STOP: Daily PnL (incl. floating) "
+                 + DoubleToString(pnlPct, 2) + "% <= -"
+                 + DoubleToString(InpMaxDailyLossPercent, 2)
+                 + "%. Semua posisi/order ditutup. Trading disable sampai 00:00 server.";
+      Print(msg);
+      Alert(msg);
+   }
+}
+
+void CheckHardDailyStop()
+{
+   EnsureDayState();
+   if(!InpHardDailyStop || InpMaxDailyLossPercent <= 0.0)
+   {
+      if(GlobalVariableCheck(GVHaltName()) && GlobalVariableGet(GVHaltName()) != 0.0)
+      {
+         GlobalVariableSet(GVHaltName(), 0.0);
+         Print("Hard Daily Stop OFF. Kunci harian dilepas, trading aktif lagi.");
+      }
+      return;
+   }
+
+   if(IsHardStopActive())
+   {
+      if(PositionsTotal() > 0 || OrdersTotal() > 0)
+         FlattenAccount();
+      return;
+   }
+
+   double pnlPct = GetDailyPnLPercent();
+   if(pnlPct <= -InpMaxDailyLossPercent)
+      TriggerHardDailyStop(pnlPct);
+}
+
+// Waktu berakhirnya jeda akibat loss berurutan hari ini (0 = tidak pernah terpicu).
+// Dihitung dari history, jadi tidak hilang saat EA di-restart atau tombol Reset.
+datetime LossCooldownUntil()
+{
+   if(InpLossStreakLimit <= 0 || InpLossCooldownMinutes <= 0) return 0;
+
+   static datetime cachedAt = 0;
+   static datetime cachedUntil = 0;
+   if(TimeLocal() == cachedAt) return cachedUntil;
+
+   datetime dayStart = DayStartTime();
+   // 7 hari ke belakang untuk mengenali posisi lama yang ditutup hari ini
+   if(!HistorySelect(dayStart - 7 * 86400, ServerNow() + 60)) return cachedUntil;
+
+   long ids[];
+   int idCount = 0, streak = 0;
+   double groupPnl = 0.0;
+   datetime groupStart = 0, groupEnd = 0, triggeredAt = 0;
+   int total = HistoryDealsTotal();
+
+   // i == total: putaran tambahan untuk menutup grup terakhir
+   for(int i = 0; i <= total; i++)
+   {
+      ulong ticket = 0;
+      datetime t = 0;
+      if(i < total)
+      {
+         ticket = HistoryDealGetTicket(i);
+         if(ticket == 0) continue;
+         if(HistoryDealGetString(ticket, DEAL_SYMBOL) != _Symbol) continue;
+         long entry = HistoryDealGetInteger(ticket, DEAL_ENTRY);
+         long posId = HistoryDealGetInteger(ticket, DEAL_POSITION_ID);
+         if(entry == DEAL_ENTRY_IN)
+         {
+            if((ulong)HistoryDealGetInteger(ticket, DEAL_MAGIC) != InpMagicNumber) continue;
+            ArrayResize(ids, idCount + 1, 64);
+            ids[idCount++] = posId;
+            continue;
+         }
+         // Close manual bermagic 0, jadi dicocokkan lewat ID posisi
+         bool mine = false;
+         for(int k = 0; k < idCount && !mine; k++)
+            mine = (ids[k] == posId);
+         if(!mine) continue;
+         t = (datetime)HistoryDealGetInteger(ticket, DEAL_TIME);
+         if(t < dayStart) continue;
+      }
+
+      bool closeGroup = (groupStart > 0 &&
+                         (i == total || InpLossGroupSeconds <= 0 || t - groupStart > InpLossGroupSeconds));
+      if(closeGroup)
+      {
+         if(groupPnl < 0.0) streak++;
+         else if(groupPnl > 0.0) streak = 0;
+         if(streak >= InpLossStreakLimit)
+         {
+            triggeredAt = groupEnd;
+            streak = 0;
+         }
+         groupStart = 0;
+         groupPnl = 0.0;
+      }
+      if(i == total) break;
+
+      if(groupStart == 0) groupStart = t;
+      groupEnd = t;
+      groupPnl += HistoryDealGetDouble(ticket, DEAL_PROFIT)
+                + HistoryDealGetDouble(ticket, DEAL_SWAP)
+                + HistoryDealGetDouble(ticket, DEAL_COMMISSION);
+   }
+
+   cachedAt = TimeLocal();
+   cachedUntil = (triggeredAt > 0) ? triggeredAt + InpLossCooldownMinutes * 60 : 0;
+   return cachedUntil;
+}
+
+bool IsLossCooldownActive(string &reason)
+{
+   datetime until = LossCooldownUntil();
+   datetime now = ServerNow();
+   if(until <= 0 || now >= until) return false;
+   int left = (int)(until - now);
+   reason = IntegerToString(InpLossStreakLimit) + "x loss berurutan, jeda "
+          + IntegerToString(InpLossCooldownMinutes) + " menit (sisa "
+          + StringFormat("%02d:%02d", left / 60, left % 60) + ")";
+   return true;
+}
+
+// Alert sekali saat jeda baru terpicu
+void CheckLossCooldown()
+{
+   string reason = "";
+   if(!IsLossCooldownActive(reason)) return;
+   datetime until = LossCooldownUntil();
+   if(until == g_alertedCooldownUntil) return;
+   g_alertedCooldownUntil = until;
+   NotifyBlocked("Open posisi", reason);
+}
+
+void NotifyBlocked(const string action, const string reason)
+{
+   g_blockReason = reason;
+   g_blockShowUntil = TimeLocal() + 30;
+   UpdateBlockLabel();
+   Alert(action + " diblok: " + reason + " | " + BLOCK_WARNING);
+}
+
+// Label tetap tampil selama jeda loss aktif, selain itu 30 detik
+void UpdateBlockLabel()
+{
+   string reason = "";
+   if(!IsLossCooldownActive(reason))
+   {
+      if(g_blockShowUntil == 0 || TimeLocal() >= g_blockShowUntil || StringFind(g_blockReason, "loss berurutan") >= 0)
+      {
+         ObjectsDeleteAll(0, PREF+"Block");
+         return;
+      }
+      reason = g_blockReason;
+   }
+   // Teks OBJ_LABEL maksimal 63 karakter, jadi dipecah per baris
+   DrawNativeLabel(PREF+"Block1", "TIDAK BISA OPEN POSISI", (PANEL_W + 20), 180, clrRed);
+   DrawNativeLabel(PREF+"Block2", reason, (PANEL_W + 20), 200, clrRed);
+   DrawNativeLabel(PREF+"Block3", BLOCK_WARNING, (PANEL_W + 20), 220, clrRed);
+}
+
+bool IsTradingBlocked(string &reason, const int extraPositions = 0)
+{
+   CheckHardDailyStop();
+
+   if(InpHardDailyStop && IsHardStopActive())
+   {
+      reason = "Hard Daily Stop aktif sampai 00:00 server";
+      return true;
+   }
+
+   if(IsLossCooldownActive(reason))
+      return true;
+
+   if(WouldExceedDailyPositionLimit(extraPositions, reason))
+      return true;
+   return false;
+}
+
+void UpdateLiveClock()
+{
+   datetime wib = TimeGMT() + 7 * 3600;
+   string wibClock = TimeToString(wib, TIME_MINUTES | TIME_SECONDS);
+
+   datetime barTime = iTime(_Symbol, _Period, 0);
+   int periodSec = PeriodSeconds(_Period);
+   int remain = 0;
+   if(barTime > 0 && periodSec > 0)
+   {
+      remain = (int)((barTime + periodSec) - TimeCurrent());
+      if(remain < 0)
+         remain = 0;
+   }
+
+   int hh = remain / 3600;
+   int mm = (remain % 3600) / 60;
+   int ss = remain % 60;
+   string cd = (hh > 0)
+      ? StringFormat("%d:%02d:%02d", hh, mm, ss)
+      : StringFormat("%02d:%02d", mm, ss);
+
+   string txt = "WIB " + wibClock + "   Candle close in " + cd;
+   color clr = (remain <= 10) ? clrOrangeRed : clrBlack;
+   DrawNativeLabel(PREF + "Live_Clock", txt, (PANEL_W + 20), 50, clr);
+}
+
 int OnInit() 
 { 
    // Membuat nama objek unik, contoh hasil: "PAC_12345_"
@@ -216,13 +727,14 @@ void OnDeinit(const int reason)
 }
 
 void OnTick() { 
+   CheckHardDailyStop();
+   CheckLossCooldown();
    // CADANGAN: Jika OnTimer macet, jam akan tetap terupdate setiap kali ada tick harga baru
-   datetime serverTime = TimeCurrent();
-   string liveClock = TimeToString(serverTime, TIME_MINUTES | TIME_SECONDS);
-   DrawNativeLabel(PREF + "Live_Clock", "Server Time: " + liveClock, (PANEL_W + 20), 50, clrBlack);
+   UpdateLiveClock();
    ApplyQuoteVisibility();
 
    CheckCutLoss();
+   ManagePlans();
    ManageOppositeZoneCutProfit();
    ManageEmaCutProfit();
 
@@ -241,9 +753,11 @@ void OnTick() {
 
 void OnTimer()
 {
-   datetime serverTime = TimeCurrent();
-   string liveClock = TimeToString(serverTime, TIME_MINUTES | TIME_SECONDS);
-   DrawNativeLabel(PREF + "Live_Clock", "Server Time: " + liveClock, (PANEL_W + 20), 50, clrBlack);
+   UpdateLiveClock();
+   CheckHardDailyStop();
+   CheckLossCooldown();
+   UpdateStatusLabel();
+   UpdateBlockLabel();
    ApplyQuoteVisibility();
    ChartRedraw();
 }
@@ -266,6 +780,8 @@ void ActionHide()
          name == PREF+"HdrPanel" ||
          name == PREF+"Title" ||
          name == PREF+"Live_Clock" ||
+         name == PREF+"HardStop" ||
+         StringFind(name, PREF+"Block") == 0 ||
          name == PREF+"Quote" ||
          name == PREF+"Quote2") continue;
       ObjectSetInteger(0, name, OBJPROP_YDISTANCE, IsDashboardVisible ? GetInitialY(name) : UI_OFFSCREEN);
@@ -814,19 +1330,26 @@ void PlaceBuyPending()
    ArrayResize(prices, layers);
    for(int i=0; i<layers; i++) prices[i] = NormalizeDouble(entry - (step * i), _Digits);
 
+   string blockReason = "";
+   if(IsTradingBlocked(blockReason, layers)) { NotifyBlocked("Buy Pending", blockReason); return; }
+
    double lots[];
    if(!CalcRiskLots(ORDER_TYPE_BUY, prices, sl, "Buy Pending", lots)) return;
+
+   // Close di entry proximal hanya berlaku jika layer terakhir berupa limit order
+   bool distalIsLimit = (prices[layers-1] < SymbolInfoDouble(_Symbol, SYMBOL_ASK));
+   long planId = NewPlan(distalIsLimit ? prices[0] : 0.0, GetInputValue("Buy_CutLoss"));
 
    for(int i=0; i<layers; i++)
    {
       double price = prices[i];
       bool isLimit = (price < SymbolInfoDouble(_Symbol, SYMBOL_ASK));
       string kind = isLimit ? "Buy Limit" : "Buy Stop";
-      string comment = kind + " L" + IntegerToString(i+1);
+      string comment = PlanComment(planId, i+1, layers);
       bool sent = isLimit ? trade.BuyLimit(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment)
                           : trade.BuyStop(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment);
       if(!sent)
-         Print(comment, " @ ", DoubleToString(price, _Digits), " gagal: ", trade.ResultRetcodeDescription());
+         Print(kind, " L", i+1, " @ ", DoubleToString(price, _Digits), " gagal: ", trade.ResultRetcodeDescription());
    }
 }
 
@@ -847,19 +1370,26 @@ void PlaceSellPending()
    ArrayResize(prices, layers);
    for(int i=0; i<layers; i++) prices[i] = NormalizeDouble(entry + (step * i), _Digits);
 
+   string blockReason = "";
+   if(IsTradingBlocked(blockReason, layers)) { NotifyBlocked("Sell Pending", blockReason); return; }
+
    double lots[];
    if(!CalcRiskLots(ORDER_TYPE_SELL, prices, sl, "Sell Pending", lots)) return;
+
+   // Close di entry proximal hanya berlaku jika layer terakhir berupa limit order
+   bool distalIsLimit = (prices[layers-1] > SymbolInfoDouble(_Symbol, SYMBOL_BID));
+   long planId = NewPlan(distalIsLimit ? prices[0] : 0.0, GetInputValue("Sell_CutLoss"));
 
    for(int i=0; i<layers; i++)
    {
       double price = prices[i];
       bool isLimit = (price > SymbolInfoDouble(_Symbol, SYMBOL_BID));
       string kind = isLimit ? "Sell Limit" : "Sell Stop";
-      string comment = kind + " L" + IntegerToString(i+1);
+      string comment = PlanComment(planId, i+1, layers);
       bool sent = isLimit ? trade.SellLimit(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment)
                           : trade.SellStop(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment);
       if(!sent)
-         Print(comment, " @ ", DoubleToString(price, _Digits), " gagal: ", trade.ResultRetcodeDescription());
+         Print(kind, " L", i+1, " @ ", DoubleToString(price, _Digits), " gagal: ", trade.ResultRetcodeDescription());
    }
 }
 
@@ -883,6 +1413,8 @@ void PlaceBuyNow()
       Print("Buy Now batal: harga di luar range SL ", DoubleToString(sl, _Digits), " - TP ", DoubleToString(tp, _Digits));
       return;
    }
+   string blockReason = "";
+   if(IsTradingBlocked(blockReason, 1)) { NotifyBlocked("Buy Now", blockReason); return; }
    double prices[1];
    prices[0] = ask;
    double lots[];
@@ -911,6 +1443,8 @@ void PlaceSellNow()
       Print("Sell Now batal: harga di luar range TP ", DoubleToString(tp, _Digits), " - SL ", DoubleToString(sl, _Digits));
       return;
    }
+   string blockReason = "";
+   if(IsTradingBlocked(blockReason, 1)) { NotifyBlocked("Sell Now", blockReason); return; }
    double prices[1];
    prices[0] = bid;
    double lots[];
@@ -998,7 +1532,8 @@ void ClosePositionsByType(ENUM_POSITION_TYPE type, ulong magic) {
          // Validasi tiga lapis: Tipe Posisi cocok, Symbol cocok, DAN Magic Number cocok
          if(PositionGetInteger(POSITION_TYPE) == type && 
             PositionGetString(POSITION_SYMBOL) == _Symbol && 
-            PositionGetInteger(POSITION_MAGIC) == magic) {
+            PositionGetInteger(POSITION_MAGIC) == magic &&
+            StringFind(PositionGetString(POSITION_COMMENT), PLAN_TAG) != 0) {
             
             trade.PositionClose(t);
          }
