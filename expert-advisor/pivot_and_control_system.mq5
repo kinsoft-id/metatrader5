@@ -129,7 +129,41 @@ string   g_savedNames[] = {"InpLayers", "InpRisk", "InpRatio",
 string   g_savedValues[];
 double   g_savedFloor = 0.0;
 double   g_savedCeiling = 0.0;
+
+// Jarak garis proximal dari Floor / Ceiling, sebagai porsi range. Berubah saat garisnya digeser.
+#define PROX_DEFAULT 0.24
+double   g_buyProx  = PROX_DEFAULT;
+double   g_sellProx = PROX_DEFAULT;
 string   g_savedSymbol = "";
+
+// Dibatasi di bawah garis tengah supaya TP tetap berada di sisi profit
+double ClampProx(const double ratio) { return MathMax(0.01, MathMin(0.49, ratio)); }
+
+void DrawProximalLine(const string name, const double price, const color clr)
+{
+   if(ObjectFind(0, name) < 0)
+   {
+      ObjectCreate(0, name, OBJ_HLINE, 0, 0, price);
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, true);
+      ObjectSetInteger(0, name, OBJPROP_SELECTED, true);
+      ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+      ObjectSetInteger(0, name, OBJPROP_STYLE, STYLE_DASH);
+   }
+   ObjectSetDouble(0, name, OBJPROP_PRICE, price);
+}
+
+// Garis proximal digeser user: simpan posisinya sebagai porsi range
+void ApplyProximalDrag(const string name)
+{
+   if(ObjectFind(0, PREF+"Line_Floor") < 0 || ObjectFind(0, PREF+"Line_Ceiling") < 0) return;
+   double pFloor   = ObjectGetDouble(0, PREF+"Line_Floor", OBJPROP_PRICE);
+   double pCeiling = ObjectGetDouble(0, PREF+"Line_Ceiling", OBJPROP_PRICE);
+   double range = MathAbs(pCeiling - pFloor);
+   if(range <= 0.0) return;
+   double price = ObjectGetDouble(0, name, OBJPROP_PRICE);
+   if(name == PREF+"Line_BuyProx") g_buyProx  = ClampProx((price - pFloor) / range);
+   else                            g_sellProx = ClampProx((pCeiling - price) / range);
+}
 
 void SaveLevels()
 {
@@ -688,6 +722,7 @@ int OnInit()
    {
       g_buyFloorTouched = false;
       g_sellCeilingTouched = false;
+      g_buyProx = g_sellProx = PROX_DEFAULT;
       if(g_savedSymbol != "" && g_savedSymbol != _Symbol) IsSDScanning = false;
    }
    ApplyScanSDUI();
@@ -896,6 +931,7 @@ void ActionReset()
    ObjectsDeleteAll(0, PREF+"Calc_");
    ObjectsDeleteAll(0, PREF+"Layer_");
    ObjectsDeleteAll(0, ZONE_PREF);
+   g_buyProx = g_sellProx = PROX_DEFAULT;
    IsSDScanning = false;
    ApplyScanSDUI();
 }
@@ -941,6 +977,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
 
    if(id == CHARTEVENT_OBJECT_DRAG) { 
       if(sparam == PREF+"Line_Floor" || sparam == PREF+"Line_Ceiling") CalculateAndDrawAll(); 
+      else if(sparam == PREF+"Line_BuyProx" || sparam == PREF+"Line_SellProx") { ApplyProximalDrag(sparam); CalculateAndDrawAll(); }
       ChartRedraw(); 
    }
    
@@ -1550,17 +1587,19 @@ void CalculateAndDrawAll()
    double range = MathAbs(pCeiling - pFloor);
    ObjectsDeleteAll(0, PREF+"Layer_"); ObjectsDeleteAll(0, PREF+"Calc_");
    double tpMid = pFloor + 0.5 * range;
-   double bEntry = pFloor + 0.24 * range; double bSL = pFloor - 0.08 * range; double bCL = pFloor - 0.16 * range; 
-   double sEntry = pCeiling - 0.24 * range; double sSL = pCeiling + 0.08 * range; double sCL = pCeiling + 0.16 * range;
+   double bEntry = pFloor + g_buyProx * range; double bSL = pFloor - 0.08 * range; double bCL = pFloor - 0.16 * range; 
+   double sEntry = pCeiling - g_sellProx * range; double sSL = pCeiling + 0.08 * range; double sCL = pCeiling + 0.16 * range;
    double bTarget = TpAtOppositeEntry ? sEntry : tpMid;
    double sTarget = TpAtOppositeEntry ? bEntry : tpMid;
    double bTP = ClipTpToOppositeZone(true,  bEntry, bTarget);
    double sTP = ClipTpToOppositeZone(false, sEntry, sTarget);
    
    double stepB = (layers > 1) ? (bEntry - pFloor) / (layers - 1) : 0;
-   for(int i=0; i<layers; i++) UpdateLine(PREF+"Layer_Buy_"+IntegerToString(i), bEntry - (stepB * i), clrBlue);
+   for(int i=1; i<layers; i++) UpdateLine(PREF+"Layer_Buy_"+IntegerToString(i), bEntry - (stepB * i), clrBlue);
    double stepS = (layers > 1) ? (pCeiling - sEntry) / (layers - 1) : 0;
-   for(int i=0; i<layers; i++) UpdateLine(PREF+"Layer_Sell_"+IntegerToString(i), sEntry + (stepS * i), clrRed);
+   for(int i=1; i<layers; i++) UpdateLine(PREF+"Layer_Sell_"+IntegerToString(i), sEntry + (stepS * i), clrRed);
+   DrawProximalLine(PREF+"Line_BuyProx", bEntry, clrBlue);
+   DrawProximalLine(PREF+"Line_SellProx", sEntry, clrRed);
    
    UpdateLine(PREF+"Calc_B_TP", bTP, clrDarkGreen);
    UpdateLine(PREF+"Calc_S_TP", sTP, clrLimeGreen);
