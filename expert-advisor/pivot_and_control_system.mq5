@@ -25,6 +25,14 @@ input bool   InpShowDBR     = true;  // Tampilkan Drop Base Rally
 input bool   InpShowRBD     = true;  // Tampilkan Rally Base Drop
 input int InpMaxZones = 10; // Maksimal zona yang ditampilkan
 
+input group "--- PENANDA PIVOT ---"
+input bool  InpShowPivot = true;     // Tampilkan bullet pivot
+input int   InpPivotLeftBars = 5;    // Titik terendah/tertinggi dibanding N candle sebelumnya
+input int   InpPivotScanBars = 500;  // Jumlah candle yang diperiksa
+input int   InpPivotSize = 1;        // Ukuran bullet pivot (1 = paling kecil, 5 = besar)
+input color InpPivotBuyColor = clrBlue;  // Warna pivot buy
+input color InpPivotSellColor = clrRed;  // Warna pivot sell
+
 input group "--- RISK & TRANSMISSION ---"
 input double InpRiskPercent = 1.0; // Risk % dari balance per klik order (nilai awal)
 input string InpLotRatio    = "1,1,1,2,2"; // Rasio lot per layer, L1 = proximal (nilai awal)
@@ -700,11 +708,71 @@ void UpdateLiveClock()
    DrawNativeLabel(PREF + "Live_Clock", txt, (PANEL_W + 20), 50, clr);
 }
 
+//--- Penanda pivot ---
+string   PIVOT_PREF;
+datetime g_pivotBarTime = 0; // candle terakhir saat pivot digambar
+
+void DrawPivotBullet(const bool isBuy, const datetime time, const double price)
+{
+   string name = PIVOT_PREF + (isBuy ? "B_" : "S_") + IntegerToString((long)time);
+   if(!ObjectCreate(0, name, OBJ_ARROW, 0, time, price)) return;
+   ObjectSetInteger(0, name, OBJPROP_ARROWCODE, 159); // bullet Wingdings
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, isBuy ? ANCHOR_TOP : ANCHOR_BOTTOM);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, isBuy ? InpPivotBuyColor : InpPivotSellColor);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, InpPivotSize);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetString(0, name, OBJPROP_TOOLTIP, (isBuy ? "Pivot Buy @ " : "Pivot Sell @ ") + DoubleToString(price, _Digits));
+}
+
+// Pivot buy: low terendah dibanding N candle sebelumnya, lalu ada 2 candle bullish (tidak harus
+// berurutan) di atas low tersebut sebelum low-nya ditembus. Pivot sell kebalikannya.
+bool IsPivot(const MqlRates &rates[], const int i, const bool isBuy)
+{
+   double level = isBuy ? rates[i].low : rates[i].high;
+
+   for(int k = 1; k <= InpPivotLeftBars; k++)
+      if(isBuy ? rates[i+k].low <= level : rates[i+k].high >= level) return false;
+
+   // Hanya candle yang sudah close (index 0 masih berjalan), supaya bullet tidak hilang-muncul
+   int count = 0;
+   for(int j = i - 1; j >= 1; j--)
+   {
+      if(isBuy ? rates[j].low < level : rates[j].high > level) return false;
+      bool confirm = isBuy ? (rates[j].close > rates[j].open && rates[j].low > level)
+                           : (rates[j].close < rates[j].open && rates[j].high < level);
+      if(confirm && ++count == 2) return true;
+   }
+   return false;
+}
+
+// Digambar ulang hanya saat ada candle baru
+void UpdatePivots()
+{
+   if(!InpShowPivot) return;
+   datetime curBar = iTime(_Symbol, _Period, 0);
+   if(curBar == 0 || curBar == g_pivotBarTime) return;
+
+   MqlRates rates[];
+   ArraySetAsSeries(rates, true);
+   int left = MathMax(InpPivotLeftBars, 0);
+   int total = CopyRates(_Symbol, _Period, 0, InpPivotScanBars + left + 1, rates);
+   if(total <= left + 3) return; // history belum siap, dicoba lagi
+
+   ObjectsDeleteAll(0, PIVOT_PREF);
+   for(int i = total - 1 - left; i >= 3; i--)
+   {
+      if(IsPivot(rates, i, true))  DrawPivotBullet(true,  rates[i].time, rates[i].low);
+      if(IsPivot(rates, i, false)) DrawPivotBullet(false, rates[i].time, rates[i].high);
+   }
+   g_pivotBarTime = curBar;
+}
+
 int OnInit() 
 { 
    // Membuat nama objek unik, contoh hasil: "PAC_12345_"
    PREF = "PIVOT_" + IntegerToString(InpMagicNumber) + "_";
    ZONE_PREF = "PIVOT_Z_" + IntegerToString(InpMagicNumber) + "_";
+   PIVOT_PREF = "PIVOT_P_" + IntegerToString(InpMagicNumber) + "_";
    
    // Mengatur agar setiap kali EA ini mengirim order, Magic Number langsung terpasang otomatis
    trade.SetExpertMagicNumber(InpMagicNumber);
@@ -732,6 +800,8 @@ int OnInit()
    }
    ApplyScanSDUI();
    g_initBarTime = iTime(_Symbol, _Period, 0);
+   g_pivotBarTime = 0;
+   UpdatePivots();
 
    EmaHasPrev = false;
    EmaHandle = iMA(_Symbol, _Period, InpEmaPeriod, 0, MODE_EMA, PRICE_CLOSE);
@@ -763,6 +833,7 @@ void OnDeinit(const int reason)
    if(reason == REASON_CHARTCHANGE) SaveLevels();
    ObjectsDeleteAll(0, PREF); 
    ObjectsDeleteAll(0, ZONE_PREF); // Menghapus semua kotak dan tombol S&D sekaligus
+   ObjectsDeleteAll(0, PIVOT_PREF);
    ChartSetInteger(0, CHART_COLOR_BACKGROUND, clrWhite);
 }
 
@@ -772,6 +843,7 @@ void OnTick() {
    // CADANGAN: Jika OnTimer macet, jam akan tetap terupdate setiap kali ada tick harga baru
    UpdateLiveClock();
    ApplyQuoteVisibility();
+   UpdatePivots();
 
    CheckCutLoss();
    ManagePlans();
@@ -799,6 +871,7 @@ void OnTimer()
    UpdateStatusLabel();
    UpdateBlockLabel();
    ApplyQuoteVisibility();
+   UpdatePivots();
    ChartRedraw();
 }
 
