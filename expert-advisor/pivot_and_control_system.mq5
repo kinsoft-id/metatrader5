@@ -34,6 +34,8 @@ input double InpMaxDailyLossPercent = 2.0; // Hard stop jika Daily PnL+floating 
 input int    InpLossStreakLimit = 2;       // Jumlah loss berurutan pemicu jeda (0 = OFF)
 input int    InpLossCooldownMinutes = 15;  // Lama jeda setelah loss berurutan (menit)
 input int    InpLossGroupSeconds = 5;      // Close dalam X detik = 1 hasil (0 = per posisi)
+input bool   InpUseStopLoss = true;        // Aktifkan Stop Loss (25% range di luar Floor/Ceiling)
+input bool   InpUseCutLoss = true;         // Aktifkan CutLoss (8% range di luar Floor/Ceiling)
 input ulong InpMagicNumber = 6060; // Magic Number (Harus beda tiap chart)
 input ENUM_CUTPROFIT_MODE InpCutProfitMode = CUTPROFIT_OFF; // Mode cut profit (nilai awal tombol)
 input int   InpEmaPeriod = 20; // Periode EMA untuk cut profit
@@ -164,6 +166,9 @@ void ApplyProximalDrag(const string name)
    if(name == PREF+"Line_BuyProx") g_buyProx  = ClampProx((price - pFloor) / range);
    else                            g_sellProx = ClampProx((pCeiling - price) / range);
 }
+
+// SL yang dikirim ke broker. Jika OFF, level SL hanya dipakai untuk menghitung lot
+double BrokerSL(const double sl) { return InpUseStopLoss ? sl : 0.0; }
 
 void SaveLevels()
 {
@@ -329,7 +334,7 @@ void ManagePlans()
 
       // Hanya candle yang close setelah posisi dibuka (dan setelah EA init / ganti timeframe)
       bool clReady = (curBar != g_initBarTime && curBar > plans[k].firstTime && lastClose > 0);
-      if(clReady && cutLoss > 0 && (isBuy ? lastClose < cutLoss : lastClose > cutLoss))
+      if(InpUseCutLoss && clReady && cutLoss > 0 && (isBuy ? lastClose < cutLoss : lastClose > cutLoss))
          ClosePlan(plans[k].id, "CutLoss");
    }
 }
@@ -1383,8 +1388,8 @@ void PlaceBuyPending()
       bool isLimit = (price < SymbolInfoDouble(_Symbol, SYMBOL_ASK));
       string kind = isLimit ? "Buy Limit" : "Buy Stop";
       string comment = PlanComment(planId, i+1, layers);
-      bool sent = isLimit ? trade.BuyLimit(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment)
-                          : trade.BuyStop(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment);
+      bool sent = isLimit ? trade.BuyLimit(lots[i], price, _Symbol, BrokerSL(sl), tp, ORDER_TIME_GTC, 0, comment)
+                          : trade.BuyStop(lots[i], price, _Symbol, BrokerSL(sl), tp, ORDER_TIME_GTC, 0, comment);
       if(!sent)
          Print(kind, " L", i+1, " @ ", DoubleToString(price, _Digits), " gagal: ", trade.ResultRetcodeDescription());
    }
@@ -1423,8 +1428,8 @@ void PlaceSellPending()
       bool isLimit = (price > SymbolInfoDouble(_Symbol, SYMBOL_BID));
       string kind = isLimit ? "Sell Limit" : "Sell Stop";
       string comment = PlanComment(planId, i+1, layers);
-      bool sent = isLimit ? trade.SellLimit(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment)
-                          : trade.SellStop(lots[i], price, _Symbol, sl, tp, ORDER_TIME_GTC, 0, comment);
+      bool sent = isLimit ? trade.SellLimit(lots[i], price, _Symbol, BrokerSL(sl), tp, ORDER_TIME_GTC, 0, comment)
+                          : trade.SellStop(lots[i], price, _Symbol, BrokerSL(sl), tp, ORDER_TIME_GTC, 0, comment);
       if(!sent)
          Print(kind, " L", i+1, " @ ", DoubleToString(price, _Digits), " gagal: ", trade.ResultRetcodeDescription());
    }
@@ -1456,7 +1461,7 @@ void PlaceBuyNow()
    prices[0] = ask;
    double lots[];
    if(!CalcRiskLots(ORDER_TYPE_BUY, prices, sl, "Buy Now", lots)) return;
-   if(!trade.Buy(lots[0], _Symbol, ask, sl, tp, "Buy Now"))
+   if(!trade.Buy(lots[0], _Symbol, ask, BrokerSL(sl), tp, "Buy Now"))
       Print("Buy Now gagal: ", trade.ResultRetcodeDescription());
 }
 
@@ -1486,7 +1491,7 @@ void PlaceSellNow()
    prices[0] = bid;
    double lots[];
    if(!CalcRiskLots(ORDER_TYPE_SELL, prices, sl, "Sell Now", lots)) return;
-   if(!trade.Sell(lots[0], _Symbol, bid, sl, tp, "Sell Now"))
+   if(!trade.Sell(lots[0], _Symbol, bid, BrokerSL(sl), tp, "Sell Now"))
       Print("Sell Now gagal: ", trade.ResultRetcodeDescription());
 }
 
@@ -1513,7 +1518,7 @@ void CheckCutLoss()
    bool clReady = (curBar != g_initBarTime && lastClose > 0);
    if(closePrice <= 0) return;
 
-   if(clReady && bCL > 0 && lastClose < bCL) { 
+   if(InpUseCutLoss && clReady && bCL > 0 && lastClose < bCL) { 
       ClosePositionsByType(POSITION_TYPE_BUY, InpMagicNumber); 
    }
    // 2. Cut Profit/BEP (Jika harga sudah menyentuh Floor, lalu balik ke Entry awal)
@@ -1531,7 +1536,7 @@ void CheckCutLoss()
 
    // --- LOGIKA SELL ---
    // 1. Cut Loss Standar (Jika harga tembus ke atas CutLoss Line) - Menyertakan InpMagicNumber
-   if(clReady && sCL > 0 && lastClose > sCL) { 
+   if(InpUseCutLoss && clReady && sCL > 0 && lastClose > sCL) { 
       ClosePositionsByType(POSITION_TYPE_SELL, InpMagicNumber); 
    }
    // 2. Cut Profit/BEP (Jika harga sudah menyentuh Ceiling, lalu balik ke Entry awal)
@@ -1587,8 +1592,8 @@ void CalculateAndDrawAll()
    double range = MathAbs(pCeiling - pFloor);
    ObjectsDeleteAll(0, PREF+"Layer_"); ObjectsDeleteAll(0, PREF+"Calc_");
    double tpMid = pFloor + 0.5 * range;
-   double bEntry = pFloor + g_buyProx * range; double bSL = pFloor - 0.08 * range; double bCL = pFloor - 0.16 * range; 
-   double sEntry = pCeiling - g_sellProx * range; double sSL = pCeiling + 0.08 * range; double sCL = pCeiling + 0.16 * range;
+   double bEntry = pFloor + g_buyProx * range; double bSL = pFloor - 0.25 * range; double bCL = pFloor - 0.08 * range; 
+   double sEntry = pCeiling - g_sellProx * range; double sSL = pCeiling + 0.25 * range; double sCL = pCeiling + 0.08 * range;
    double bTarget = TpAtOppositeEntry ? sEntry : tpMid;
    double sTarget = TpAtOppositeEntry ? bEntry : tpMid;
    double bTP = ClipTpToOppositeZone(true,  bEntry, bTarget);
