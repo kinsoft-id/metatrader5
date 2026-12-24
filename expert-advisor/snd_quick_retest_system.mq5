@@ -75,7 +75,7 @@ enum ENUM_CUT_MODE
 #define BLOCK_WARNING "Kecilkan Resiko, Wajib Ikut Trading Rules"
 
 CTrade trade;
-ENUM_TP_MODE  g_tpMode = TPMODE_DEFAULT;
+ENUM_TP_MODE  g_tpMode = TPMODE_TP2;
 ENUM_CUT_MODE g_cutMode = CUT_OFF;
 const int g_cutPeriods[4] = {20, 50, 100, 200};
 int      g_cutEmaHandle[4] = {INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE};
@@ -2189,7 +2189,7 @@ void CreateDashboard() {
    CreateObject("Panel", OBJ_RECTANGLE_LABEL, 0, 10, UI_Y, PANEL_W, PANEL_H, clrDarkSlateGray);
    
    CreateLabel("LblLayers", 20, g_yLayers, "Layers", clrOrange);
-   CreateEdit("InpLayers", 130, g_yLayers + 2, 100, g_editH, "3");
+   CreateEdit("InpLayers", 130, g_yLayers + 2, 100, g_editH, "1");
    CreateButton("BtnLotMode", 260, g_yLayers, 100, g_editH + 2, "Lot", clrDarkSlateGray, clrOrange);
    CreateEdit("InpLot", 370, g_yLayers + 2, 100, g_editH, "0.12");
    CreateCalcLotLabel();
