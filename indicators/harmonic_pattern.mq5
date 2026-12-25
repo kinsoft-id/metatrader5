@@ -1,9 +1,11 @@
 //+------------------------------------------------------------------+
 //|                                           harmonic_pattern.mq5   |
 //|  XABCD harmonic patterns: Gartley, Bat, Butterfly, Crab,         |
-//|  Deep Crab, Cypher, Shark, Stingray.                             |
+//|  Deep Crab, Alternate Bat, Cypher, Shark, Stingray.              |
 //|  Ratios: "Harmonic Pattern Trading: Ultimate Guide for 2025"     |
 //|  (TradingView, ProjectSyndicate).                                |
+//|  Deep Crab, Butterfly D, Alternate Bat and the CD/BC ranges      |
+//|  follow harmonictrader.com (Scott Carney).                       |
 //|  Exceptions: Cypher measures D on the XC leg, not XA;            |
 //|  Shark D is 0.886-1.13 of XA (0X in the original O-X-A-B-C).     |
 //|  Stingray (Bang Rey, Edi, Aris): D = 1.272-1.414 of XA, from    |
@@ -38,12 +40,13 @@
 #property indicator_type6   DRAW_NONE
 
 input group "Pivot"
-input int    InpLeft          = 8;      // Pivot: bars on the left
-input int    InpRight         = 4;      // Pivot: bars on the right (confirmation delay)
+input int    InpLeft          = 5;      // Pivot: bars on the left
+input int    InpRight         = 3;      // Pivot: bars on the right (confirmation delay)
 input int    InpMaxBars       = 3000;   // Max bars to analyze
 
 input group "Ratio"
 input double InpTolerance     = 0.05;   // Ratio tolerance (0.05 = 5%)
+input bool   InpStrictBC      = false;  // Also require CD/BC projection (fewer signals)
 input bool   InpStdCypherShark = true;  // Cypher & Shark: use common ratios instead of article
 
 input group "Patterns"
@@ -52,6 +55,7 @@ input bool   InpBat           = true;   // Bat
 input bool   InpButterfly     = true;   // Butterfly
 input bool   InpCrab          = true;   // Crab
 input bool   InpDeepCrab      = true;   // Deep Crab
+input bool   InpAltBat        = true;   // Alternate Bat
 input bool   InpCypher        = true;   // Cypher
 input bool   InpShark         = true;   // Shark
 input bool   InpStingray      = true;   // Stingray
@@ -126,7 +130,6 @@ int      g_type[];        // +1 = high, -1 = low
 
 int      g_processed = -1; // last closed bar already processed
 int      g_drawn     = 0;  // running pattern id
-int      g_atr       = INVALID_HANDLE;
 
 //+------------------------------------------------------------------+
 void AddPattern(const bool on, const string name,
@@ -155,11 +158,21 @@ int OnInit()
       return INIT_PARAMETERS_INCORRECT;
 
    ArrayResize(g_pat, 0);
-   AddPattern(InpGartley,   "Gartley",   0.618, 0.618, 0.382, 0.886, C_OF_AB, 0.786, 0.786, D_OF_XA);
-   AddPattern(InpBat,       "Bat",       0.382, 0.500, 0.382, 0.886, C_OF_AB, 0.886, 0.886, D_OF_XA);
-   AddPattern(InpButterfly, "Butterfly", 0.786, 0.786, 0.382, 0.886, C_OF_AB, 1.272, 1.618, D_OF_XA);
-   AddPattern(InpCrab,      "Crab",      0.382, 0.618, 0.382, 0.886, C_OF_AB, 1.618, 1.618, D_OF_XA);
-   AddPattern(InpDeepCrab,  "Deep Crab", 0.382, 0.618, 0.382, 0.886, C_OF_AB, 2.240, 2.618, D_OF_XA);
+   // CD/BC ranges apply only with InpStrictBC (Shark always checks its own)
+   double on = InpStrictBC ? 1.0 : 0.0;
+   AddPattern(InpGartley,   "Gartley",   0.618, 0.618, 0.382, 0.886, C_OF_AB, 0.786, 0.786, D_OF_XA,
+              1.272 * on, 1.618 * on);
+   AddPattern(InpBat,       "Bat",       0.382, 0.500, 0.382, 0.886, C_OF_AB, 0.886, 0.886, D_OF_XA,
+              1.618 * on, 2.618 * on);
+   // B at 0.382 or less; no upper CD/BC limit is published, 3.618 is assumed
+   AddPattern(InpAltBat,    "Alt Bat",   0.0,   0.382, 0.382, 0.886, C_OF_AB, 1.130, 1.130, D_OF_XA,
+              2.000 * on, 3.618 * on);
+   AddPattern(InpButterfly, "Butterfly", 0.786, 0.786, 0.382, 0.886, C_OF_AB, 1.272, 1.272, D_OF_XA,
+              1.618 * on, 2.618 * on);
+   AddPattern(InpCrab,      "Crab",      0.382, 0.618, 0.382, 0.886, C_OF_AB, 1.618, 1.618, D_OF_XA,
+              2.240 * on, 3.618 * on);
+   AddPattern(InpDeepCrab,  "Deep Crab", 0.886, 0.886, 0.382, 0.886, C_OF_AB, 1.618, 1.618, D_OF_XA,
+              2.240 * on, 3.618 * on);
    if(InpStdCypherShark)
    {
       AddPattern(InpCypher, "Cypher",    0.382, 0.618, 1.272, 1.414, C_OF_XA, 0.786, 0.786, D_OF_XC);
@@ -190,10 +203,6 @@ int OnInit()
    for(int p = 0; p < 6; p++)
       PlotIndexSetDouble(p, PLOT_EMPTY_VALUE, EMPTY_VALUE);
 
-   g_atr = iATR(_Symbol, _Period, InpAtrPeriod);
-   if(g_atr == INVALID_HANDLE)
-      return INIT_FAILED;
-
    IndicatorSetString(INDICATOR_SHORTNAME, "Harmonic(" + IntegerToString(InpLeft) + "," + IntegerToString(InpRight) + ")");
    IndicatorSetInteger(INDICATOR_DIGITS, _Digits);
    return INIT_SUCCEEDED;
@@ -203,8 +212,6 @@ int OnInit()
 void OnDeinit(const int reason)
 {
    ObjectsDeleteAll(0, PFX);
-   if(g_atr != INVALID_HANDLE)
-      IndicatorRelease(g_atr);
 }
 
 //+------------------------------------------------------------------+
@@ -221,8 +228,6 @@ int OnCalculate(const int rates_total,
 {
    if(rates_total < InpLeft + InpRight + InpAtrPeriod + 2)
       return 0;
-   if(BarsCalculated(g_atr) < rates_total)
-      return prev_calculated;   // ATR not ready yet, retry on next tick
 
    bool full = (prev_calculated == 0);
    if(full)
@@ -274,6 +279,12 @@ int OnCalculate(const int rates_total,
 
    if(newBar)
       UpdateProjection(time, high, low, rates_total);
+   if(full)
+   {
+      PrintFormat("Harmonic: %d bars, %d pivots, %d patterns, %d PRZ",
+                  rates_total, ArraySize(g_type), g_drawn, ArraySize(g_zone));
+      ChartRedraw();
+   }
    CheckZoneTouch(high[rates_total - 1], low[rates_total - 1]);
    return rates_total;
 }
@@ -523,6 +534,20 @@ bool HasCandleSignal(const int from, const int to, const bool bull,
 }
 
 //+------------------------------------------------------------------+
+//| Average true range, computed here so that the indicator never    |
+//| waits for another handle (no retry without ticks).               |
+//+------------------------------------------------------------------+
+double Atr(const int i, const double &high[], const double &low[],
+           const double &close[])
+{
+   double sum = 0;
+   int    cnt = 0;
+   for(int k = i; k > 0 && cnt < InpAtrPeriod; k--, cnt++)
+      sum += MathMax(high[k], close[k - 1]) - MathMin(low[k], close[k - 1]);
+   return cnt > 0 ? sum / cnt : 0;
+}
+
+//+------------------------------------------------------------------+
 void CheckPattern(const int i, const datetime &time[],
                   const double &open[], const double &high[],
                   const double &low[], const double &close[],
@@ -580,9 +605,7 @@ void CheckPattern(const int i, const datetime &time[],
    if(InpCandleConfirm && !HasCandleSignal(g_bar[n - 1], i, bull, open, high, low, close))
       return;
 
-   double atr[1];
-   if(CopyBuffer(g_atr, 0, time[i], 1, atr) != 1)
-      return;
+   double atr = Atr(i, high, low, close);
 
    // SL beyond whichever of X / D is further; TPs retrace CD from D.
    // Stingray: SL beyond the far edge of the PRZ; TPs retrace AD from D.
@@ -590,7 +613,7 @@ void CheckPattern(const int i, const datetime &time[],
    double slBase = sting ? A - (A - X) * g_pat[best].dMax
                          : (bull ? MathMin(X, D) : MathMax(X, D));
    double tpFrom = sting ? A : C;
-   double sl  = bull ? slBase - InpSlAtr * atr[0] : slBase + InpSlAtr * atr[0];
+   double sl  = bull ? slBase - InpSlAtr * atr : slBase + InpSlAtr * atr;
    double tp1 = D + (tpFrom - D) * InpTp1;
    double tp2 = D + (tpFrom - D) * InpTp2;
    double tp3 = D + (tpFrom - D) * InpTp3;
