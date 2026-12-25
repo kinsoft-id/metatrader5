@@ -11,8 +11,8 @@ input double InpImpulsiveRatio = 0.55; // Rasio minimal body candle untuk Leg In
 input int    InpMaxBase     = 6;    // Maksimal candle base berurutan
 input bool   InpShowRBR     = true;  // Tampilkan Rally Base Rally
 input bool   InpShowDBD     = true;  // Tampilkan Drop Base Drop
-input bool   InpShowDBR     = true;  // Tampilkan Drop Base Rally
-input bool   InpShowRBD     = true;  // Tampilkan Rally Base Drop
+input bool   InpShowDBR     = false;  // Tampilkan Drop Base Rally
+input bool   InpShowRBD     = false;  // Tampilkan Rally Base Drop
 input int InpMaxZones = 10; // Maksimal zona yang ditampilkan
 enum ENUM_EMA_FILTER_MODE
 {
@@ -20,8 +20,8 @@ enum ENUM_EMA_FILTER_MODE
    EMAFILTER_ON   = 1, // On
    EMAFILTER_AUTO = 2  // Auto Limit Saja
 };
-input ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter EMA cepat vs lambat
-input int  InpEmaFast = 50;        // EMA cepat
+const ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter EMA cepat vs lambat
+input int  InpEmaFast = 100;        // EMA cepat
 input int  InpEmaSlow = 200;       // EMA lambat
 
 enum ENUM_LOT_MODE
@@ -36,13 +36,13 @@ input double        InpRiskPerSetup = 1.0;      // Risk % per setup (bukan per t
 input double        InpSplitLot1    = 50.0;      // Split S&D order 1 %
 input double        InpSplitLot2    = 30.0;      // Split S&D order 2 %
 input double        InpSplitLot3    = 20.0;      // Split S&D order 3 %
-input int           InpMaxTradesPerDay = 24;     // Max trades per hari (dari history)
-input int           InpMaxOpenSimultaneous = 5;  // Max posisi/order terbuka bersamaan
+const int           InpMaxTradesPerDay = 50;     // Max trades per hari (dari history) — tidak bisa diubah di input
+const int           InpMaxOpenSimultaneous = 2;  // Max posisi/order terbuka bersamaan — tidak bisa diubah di input
 input bool          InpHardDailyStop = false;     // Hard Daily Stop (close semua + disable)
 input double        InpMaxDailyLossPercent = 2.0; // Hard stop jika Daily PnL+floating <= -%
 input int           InpPendingExpireMinutes = 60; // Cancel pending jika tidak kejemput (menit)
 input int           InpLossStreakLimit = 2;      // Jumlah loss berurutan pemicu jeda (0 = OFF)
-input int           InpLossCooldownMinutes = 15; // Lama jeda setelah loss berurutan (menit)
+input int           InpLossCooldownMinutes = 5; // Lama jeda setelah loss berurutan (menit)
 input int           InpLossGroupSeconds = 5;     // Close dalam X detik = 1 hasil (0 = per posisi)
 input ulong InpMagicNumber = 1111; // Magic Number (Harus beda tiap chart)
 input group "--- TAMPILAN DASHBOARD ---"
@@ -72,7 +72,7 @@ enum ENUM_CUT_MODE
    CUT_TP3
 };
 
-#define BLOCK_WARNING "Kecilkan Resiko, Wajib Ikut Trading Rules"
+#define BLOCK_WARNING "INI ANGKA CUKUP DAN BATASAN SAYA!"
 
 CTrade trade;
 ENUM_TP_MODE  g_tpMode = TPMODE_TP2;
