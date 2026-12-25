@@ -23,8 +23,8 @@
 //+------------------------------------------------------------------+
 #property version   "1.00"
 #property indicator_chart_window
-#property indicator_buffers 6
-#property indicator_plots   6
+#property indicator_buffers 11
+#property indicator_plots   11
 
 #property indicator_label1  "Buy"
 #property indicator_type1   DRAW_ARROW
@@ -42,6 +42,21 @@
 #property indicator_type5   DRAW_NONE
 #property indicator_label6  "TP3"
 #property indicator_type6   DRAW_NONE
+// signals at point C (InpSignalAtC): buffers 6..10
+#property indicator_label7  "Buy C"
+#property indicator_type7   DRAW_ARROW
+#property indicator_color7  clrMediumSeaGreen
+#property indicator_width7  2
+#property indicator_label8  "Sell C"
+#property indicator_type8   DRAW_ARROW
+#property indicator_color8  clrMagenta
+#property indicator_width8  2
+#property indicator_label9  "SL C"
+#property indicator_type9   DRAW_NONE
+#property indicator_label10 "TP1 C"
+#property indicator_type10  DRAW_NONE
+#property indicator_label11 "TP2 C"
+#property indicator_type11  DRAW_NONE
 
 input group "Pivot"
 input int    InpLeft          = 8;      // Pivot: bars on the left
@@ -80,6 +95,9 @@ input double InpTp3           = 1.0;    // TP3: retracement of AD (5-0: CD)
 
 input double InpMinRR         = 1.0;    // Min reward:risk to TP1 for a signal (0 = off)
 
+input bool   InpSignalAtC     = false;  // AB=CD: also signal at C, trading the CD leg
+input color  InpCColor        = clrMagenta; // Color of the C-signal drawing
+
 input group "PRZ (projected D zone)"
 input bool   InpShowPrz       = true;   // Show PRZ boxes
 input int    InpPrzBars       = 20;     // Box extension past the last bar
@@ -93,7 +111,7 @@ input int    InpMaxPatterns   = 10;     // Max patterns drawn
 input color  InpBullColor     = clrDodgerBlue;
 input color  InpBearColor     = clrOrangeRed;
 input bool   InpShowLevels    = true;   // Show SL/TP lines
-input int    InpLevelBars     = 30;     // SL/TP line length (bars)
+input int    InpLevelBars     = 70;     // SL/TP line length (bars)
 
 input group "Alert"
 input bool   InpAlert         = true;   // Popup alert
@@ -139,6 +157,7 @@ Zone     g_zone[];        // live projections
 string   g_alerted[];
 
 double   BuyBuf[], SellBuf[], SlBuf[], Tp1Buf[], Tp2Buf[], Tp3Buf[];
+double   BuyCBuf[], SellCBuf[], SlCBuf[], Tp1CBuf[], Tp2CBuf[];
 
 // pivot list, chronological, alternating high/low
 double   g_price[];
@@ -147,6 +166,7 @@ int      g_type[];        // +1 = high, -1 = low
 
 int      g_processed = -1; // last closed bar already processed
 int      g_drawn     = 0;  // running pattern id
+int      g_cdrawn    = 0;  // running C-signal id
 int      g_skipped   = 0;  // patterns drawn without a signal (reward:risk)
 
 //+------------------------------------------------------------------+
@@ -240,11 +260,20 @@ int OnInit()
    SetIndexBuffer(3, Tp1Buf,  INDICATOR_DATA);
    SetIndexBuffer(4, Tp2Buf,  INDICATOR_DATA);
    SetIndexBuffer(5, Tp3Buf,  INDICATOR_DATA);
+   SetIndexBuffer(6,  BuyCBuf,  INDICATOR_DATA);
+   SetIndexBuffer(7,  SellCBuf, INDICATOR_DATA);
+   SetIndexBuffer(8,  SlCBuf,   INDICATOR_DATA);
+   SetIndexBuffer(9,  Tp1CBuf,  INDICATOR_DATA);
+   SetIndexBuffer(10, Tp2CBuf,  INDICATOR_DATA);
+   PlotIndexSetInteger(6, PLOT_ARROW, 241);
+   PlotIndexSetInteger(7, PLOT_ARROW, 242);
+   PlotIndexSetInteger(6, PLOT_ARROW_SHIFT, 24);
+   PlotIndexSetInteger(7, PLOT_ARROW_SHIFT, -24);
    PlotIndexSetInteger(0, PLOT_ARROW, 233);
    PlotIndexSetInteger(1, PLOT_ARROW, 234);
    PlotIndexSetInteger(0, PLOT_ARROW_SHIFT, 12);
    PlotIndexSetInteger(1, PLOT_ARROW_SHIFT, -12);
-   for(int p = 0; p < 6; p++)
+   for(int p = 0; p < 11; p++)
       PlotIndexSetDouble(p, PLOT_EMPTY_VALUE, EMPTY_VALUE);
 
    IndicatorSetString(INDICATOR_SHORTNAME, "Harmonic(" + IntegerToString(InpLeft) + "," + IntegerToString(InpRight) + ")");
@@ -282,6 +311,12 @@ int OnCalculate(const int rates_total,
       ArrayInitialize(Tp1Buf,  EMPTY_VALUE);
       ArrayInitialize(Tp2Buf,  EMPTY_VALUE);
       ArrayInitialize(Tp3Buf,  EMPTY_VALUE);
+      ArrayInitialize(BuyCBuf,  EMPTY_VALUE);
+      ArrayInitialize(SellCBuf, EMPTY_VALUE);
+      ArrayInitialize(SlCBuf,   EMPTY_VALUE);
+      ArrayInitialize(Tp1CBuf,  EMPTY_VALUE);
+      ArrayInitialize(Tp2CBuf,  EMPTY_VALUE);
+      g_cdrawn = 0;
       ArrayResize(g_price, 0);
       ArrayResize(g_bar, 0);
       ArrayResize(g_type, 0);
@@ -293,7 +328,10 @@ int OnCalculate(const int rates_total,
    else
    {
       for(int i = prev_calculated; i < rates_total; i++)
+      {
          BuyBuf[i] = SellBuf[i] = SlBuf[i] = Tp1Buf[i] = Tp2Buf[i] = Tp3Buf[i] = EMPTY_VALUE;
+         BuyCBuf[i] = SellCBuf[i] = SlCBuf[i] = Tp1CBuf[i] = Tp2CBuf[i] = EMPTY_VALUE;
+      }
    }
 
    bool newBar = (g_processed < rates_total - 2);
@@ -316,7 +354,11 @@ int OnCalculate(const int rates_total,
             if((side == 1 && !ph) || (side == -1 && !pl))
                continue;
             if(AddPivot(p, side == 1 ? high[p] : low[p], side))
+            {
                CheckPattern(i, time, open, high, low, close, !full);
+               if(InpSignalAtC)
+                  CheckSignalC(i, time, high, low, close, !full);
+            }
          }
       }
       g_processed = i;
@@ -326,8 +368,8 @@ int OnCalculate(const int rates_total,
       UpdateProjection(time, high, low, rates_total);
    if(full)
    {
-      PrintFormat("Harmonic: %d bars, %d pivots, %d patterns, %d without signal (R:R), %d PRZ",
-                  rates_total, ArraySize(g_type), g_drawn, g_skipped, ArraySize(g_zone));
+      PrintFormat("Harmonic: %d bars, %d pivots, %d patterns, %d without signal (R:R), %d PRZ, %d C-signals",
+                  rates_total, ArraySize(g_type), g_drawn, g_skipped, ArraySize(g_zone), g_cdrawn);
       ChartRedraw();
    }
    CheckZoneTouch(high[rates_total - 1], low[rates_total - 1]);
@@ -757,6 +799,86 @@ void CheckPattern(const int i, const datetime &time[],
                                 _Symbol, StringSubstr(EnumToString((ENUM_TIMEFRAMES)_Period), 7), title,
                                 DoubleToString(close[i], _Digits), DoubleToString(sl, _Digits),
                                 DoubleToString(tp1, _Digits), DoubleToString(tp2, _Digits));
+      if(InpAlert) Alert(msg);
+      if(InpPush)  SendNotification(msg);
+   }
+}
+
+//+------------------------------------------------------------------+
+//| AB=CD: the last pivot is C. Trade the CD leg towards D.          |
+//+------------------------------------------------------------------+
+void CheckSignalC(const int i, const datetime &time[], const double &high[],
+                  const double &low[], const double &close[], const bool live)
+{
+   int n = ArraySize(g_type);
+   if(n < 3)
+      return;
+
+   // C is a high -> D will be lower -> sell now
+   bool   sell = (g_type[n - 1] == 1);
+   double dir  = sell ? -1.0 : 1.0;
+   double A = g_price[n - 3], B = g_price[n - 2], C = g_price[n - 1];
+   double ab = (B - A) * dir;   // AB runs the same way as CD
+   double bc = (B - C) * dir;
+   if(ab <= 0 || bc <= 0 || RatioError(bc / ab, 0.382, 0.886) < 0)
+      return;
+
+   double nearD = C + dir * ab * (1.0 - InpTolerance);   // near edge of the PRZ
+   double fullD = C + dir * ab;                          // CD = AB
+
+   // the PRZ must not have been reached yet
+   for(int j = g_bar[n - 1] + 1; j <= i; j++)
+      if((sell && low[j] <= nearD) || (!sell && high[j] >= nearD))
+         return;
+
+   double sl     = C - dir * InpSlAtr * Atr(i, high, low, close);
+   double risk   = (close[i] - sl) * dir;
+   double reward = (nearD - close[i]) * dir;
+   if(risk <= 0 || reward <= 0 || (InpMinRR > 0 && reward < InpMinRR * risk))
+      return;
+
+   if(sell) SellCBuf[i] = high[i];
+   else     BuyCBuf[i]  = low[i];
+   SlCBuf[i]  = sl;
+   Tp1CBuf[i] = nearD;
+   Tp2CBuf[i] = fullD;
+
+   string title = (sell ? "SELL" : "BUY") + " at C (AB=CD)";
+
+   g_cdrawn++;
+   if(g_cdrawn > InpMaxPatterns)
+      ObjectsDeleteAll(0, PFX + "C" + IntegerToString(g_cdrawn - InpMaxPatterns) + "_");
+   if(InpMaxPatterns > 0)
+   {
+      string id = PFX + "C" + IntegerToString(g_cdrawn) + "_";
+      Line(id + "ab", time[g_bar[n - 3]], A, time[g_bar[n - 2]], B, InpCColor, 1, STYLE_DASH);
+      Line(id + "bc", time[g_bar[n - 2]], B, time[g_bar[n - 1]], C, InpCColor, 1, STYLE_DASH);
+      Text(id + "name", time[g_bar[n - 1]], C, title, InpCColor,
+           sell ? ANCHOR_LOWER : ANCHOR_UPPER);
+
+      if(InpShowLevels)
+      {
+         datetime t1 = time[i];
+         datetime t2 = t1 + InpLevelBars * PeriodSeconds();
+         double   level[3];
+         level[0] = sl; level[1] = nearD; level[2] = fullD;
+         string   tag[3] = {"C-SL", "C-TP1", "C-TP2"};
+         for(int k = 0; k < 3; k++)
+         {
+            color lc = (k == 0) ? clrRed : InpCColor;
+            Line(id + "lv" + IntegerToString(k), t1, level[k], t2, level[k], lc, 1, STYLE_DASHDOT);
+            Text(id + "lt" + IntegerToString(k), t2, level[k],
+                 tag[k] + " " + DoubleToString(level[k], _Digits), lc, ANCHOR_LEFT);
+         }
+      }
+   }
+
+   if(live && i == ArraySize(time) - 2)
+   {
+      string msg = StringFormat("%s %s: %s | entry %s SL %s TP1 %s TP2 %s",
+                                _Symbol, StringSubstr(EnumToString((ENUM_TIMEFRAMES)_Period), 7), title,
+                                DoubleToString(close[i], _Digits), DoubleToString(sl, _Digits),
+                                DoubleToString(nearD, _Digits), DoubleToString(fullD, _Digits));
       if(InpAlert) Alert(msg);
       if(InpPush)  SendNotification(msg);
    }
