@@ -1,0 +1,719 @@
+//+------------------------------------------------------------------+
+//|                                           harmonic_pattern.mq5   |
+//|  XABCD harmonic patterns: Gartley, Bat, Butterfly, Crab,         |
+//|  Deep Crab, Cypher, Shark, Stingray.                             |
+//|  Ratios: "Harmonic Pattern Trading: Ultimate Guide for 2025"     |
+//|  (TradingView, ProjectSyndicate).                                |
+//|  Exceptions: Cypher measures D on the XC leg, not XA;            |
+//|  Shark D is 0.886-1.13 of XA (0X in the original O-X-A-B-C).     |
+//|  Stingray (Bang Rey, Edi, Aris): D = 1.272-1.414 of XA, from    |
+//|  their chart examples. AB and BC ranges are assumptions.         |
+//|                                                                  |
+//|  PRZ boxes are projected once X, A, B, C are confirmed, i.e.    |
+//|  before D exists.                                                |
+//|                                                                  |
+//|  Pivot D is confirmed InpRight bars after it forms. The signal is |
+//|  placed on that confirmation bar (never back-painted onto D).    |
+//+------------------------------------------------------------------+
+#property version   "1.00"
+#property indicator_chart_window
+#property indicator_buffers 6
+#property indicator_plots   6
+
+#property indicator_label1  "Buy"
+#property indicator_type1   DRAW_ARROW
+#property indicator_color1  clrLime
+#property indicator_width1  2
+#property indicator_label2  "Sell"
+#property indicator_type2   DRAW_ARROW
+#property indicator_color2  clrRed
+#property indicator_width2  2
+#property indicator_label3  "SL"
+#property indicator_type3   DRAW_NONE
+#property indicator_label4  "TP1"
+#property indicator_type4   DRAW_NONE
+#property indicator_label5  "TP2"
+#property indicator_type5   DRAW_NONE
+#property indicator_label6  "TP3"
+#property indicator_type6   DRAW_NONE
+
+input group "Pivot"
+input int    InpLeft          = 8;      // Pivot: bars on the left
+input int    InpRight         = 4;      // Pivot: bars on the right (confirmation delay)
+input int    InpMaxBars       = 3000;   // Max bars to analyze
+
+input group "Ratio"
+input double InpTolerance     = 0.05;   // Ratio tolerance (0.05 = 5%)
+input bool   InpStdCypherShark = true;  // Cypher & Shark: use common ratios instead of article
+
+input group "Patterns"
+input bool   InpGartley       = true;   // Gartley
+input bool   InpBat           = true;   // Bat
+input bool   InpButterfly     = true;   // Butterfly
+input bool   InpCrab          = true;   // Crab
+input bool   InpDeepCrab      = true;   // Deep Crab
+input bool   InpCypher        = true;   // Cypher
+input bool   InpShark         = true;   // Shark
+input bool   InpStingray      = true;   // Stingray
+
+input group "Signal and levels"
+input bool   InpCandleConfirm = false;  // Require pin bar / engulfing at D..confirmation
+input int    InpAtrPeriod     = 14;     // ATR period (SL buffer)
+input double InpSlAtr         = 0.5;    // SL buffer beyond X/D (Stingray: PRZ), in ATR
+input double InpTp1           = 0.382;  // TP1: retracement of CD (Stingray: AD)
+input double InpTp2           = 0.618;  // TP2: retracement of CD (Stingray: AD)
+input double InpTp3           = 1.0;    // TP3: retracement of CD (Stingray: AD)
+
+input group "PRZ (projected D zone)"
+input bool   InpShowPrz       = true;   // Show PRZ boxes
+input int    InpPrzBars       = 20;     // Box extension past the last bar
+input bool   InpPrzFill       = false;  // Fill the box
+input color  InpPrzBullColor  = clrDodgerBlue;
+input color  InpPrzBearColor  = clrOrangeRed;
+input bool   InpPrzAlert      = true;   // Alert when price first enters a PRZ
+
+input group "Display"
+input int    InpMaxPatterns   = 10;     // Max patterns drawn
+input color  InpBullColor     = clrDodgerBlue;
+input color  InpBearColor     = clrOrangeRed;
+input bool   InpShowLevels    = true;   // Show SL/TP lines
+input int    InpLevelBars     = 30;     // SL/TP line length (bars)
+
+input group "Alert"
+input bool   InpAlert         = true;   // Popup alert
+input bool   InpPush          = false;  // Push notification (signal and PRZ)
+
+#define PFX "HRM_"
+
+// Which leg the CD/D ratio is measured on
+#define D_OF_XA 0   // |A-D| / |XA|
+#define D_OF_XC 1   // |C-D| / |XC|
+// How the C ratio is measured
+#define C_OF_AB 0   // |BC| / |AB|
+#define C_OF_XA 1   // |XC| / |XA|
+
+struct Pattern
+{
+   string name;
+   double abMin, abMax;   // |AB| / |XA|
+   double cMin,  cMax;
+   int    cMode;
+   double dMin,  dMax;
+   int    dMode;
+   double cdMin, cdMax;   // |CD| / |BC|, cdMax = 0: not checked
+   bool   stingray;       // exact D range, SL beyond PRZ, TP on AD
+};
+
+Pattern  g_pat[];
+
+struct Zone
+{
+   string key;            // pattern + time of C, to alert only once
+   string name;
+   bool   bull;
+   double bottom, top;
+};
+
+Zone     g_zone[];        // live projections
+string   g_alerted[];
+
+double   BuyBuf[], SellBuf[], SlBuf[], Tp1Buf[], Tp2Buf[], Tp3Buf[];
+
+// pivot list, chronological, alternating high/low
+double   g_price[];
+int      g_bar[];
+int      g_type[];        // +1 = high, -1 = low
+
+int      g_processed = -1; // last closed bar already processed
+int      g_drawn     = 0;  // running pattern id
+int      g_atr       = INVALID_HANDLE;
+
+//+------------------------------------------------------------------+
+void AddPattern(const bool on, const string name,
+                const double abMin, const double abMax,
+                const double cMin, const double cMax, const int cMode,
+                const double dMin, const double dMax, const int dMode,
+                const double cdMin = 0.0, const double cdMax = 0.0,
+                const bool stingray = false)
+{
+   if(!on)
+      return;
+   int n = ArraySize(g_pat);
+   ArrayResize(g_pat, n + 1);
+   g_pat[n].name  = name;
+   g_pat[n].abMin = abMin;  g_pat[n].abMax = abMax;
+   g_pat[n].cMin  = cMin;   g_pat[n].cMax  = cMax;   g_pat[n].cMode = cMode;
+   g_pat[n].dMin  = dMin;   g_pat[n].dMax  = dMax;   g_pat[n].dMode = dMode;
+   g_pat[n].cdMin = cdMin;  g_pat[n].cdMax = cdMax;
+   g_pat[n].stingray = stingray;
+}
+
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   if(InpLeft < 1 || InpRight < 1 || InpTolerance < 0 || InpAtrPeriod < 1)
+      return INIT_PARAMETERS_INCORRECT;
+
+   ArrayResize(g_pat, 0);
+   AddPattern(InpGartley,   "Gartley",   0.618, 0.618, 0.382, 0.886, C_OF_AB, 0.786, 0.786, D_OF_XA);
+   AddPattern(InpBat,       "Bat",       0.382, 0.500, 0.382, 0.886, C_OF_AB, 0.886, 0.886, D_OF_XA);
+   AddPattern(InpButterfly, "Butterfly", 0.786, 0.786, 0.382, 0.886, C_OF_AB, 1.272, 1.618, D_OF_XA);
+   AddPattern(InpCrab,      "Crab",      0.382, 0.618, 0.382, 0.886, C_OF_AB, 1.618, 1.618, D_OF_XA);
+   AddPattern(InpDeepCrab,  "Deep Crab", 0.382, 0.618, 0.382, 0.886, C_OF_AB, 2.240, 2.618, D_OF_XA);
+   if(InpStdCypherShark)
+   {
+      AddPattern(InpCypher, "Cypher",    0.382, 0.618, 1.272, 1.414, C_OF_XA, 0.786, 0.786, D_OF_XC);
+      // B is any retracement of XA (up to 100%); CD must also be an extension of BC
+      AddPattern(InpShark,  "Shark",     0.0, 1.0 / (1.0 + InpTolerance), 1.130, 1.618, C_OF_AB,
+                 0.886, 1.130, D_OF_XA, 1.618, 2.240);
+   }
+   else
+   {
+      AddPattern(InpCypher, "Cypher",    0.382, 0.618, 1.272, 1.414, C_OF_AB, 0.786, 0.786, D_OF_XC);
+      AddPattern(InpShark,  "Shark",     1.130, 1.618, 1.130, 1.618, C_OF_AB, 0.886, 1.130, D_OF_XA);
+   }
+
+   // AB 0.382-0.618 and BC 0.382-0.886 cover both examples (0.52; 0.58 and 0.75)
+   AddPattern(InpStingray,  "Stingray",  0.382, 0.618, 0.382, 0.886, C_OF_AB, 1.272, 1.414, D_OF_XA,
+              0.0, 0.0, true);
+
+   SetIndexBuffer(0, BuyBuf,  INDICATOR_DATA);
+   SetIndexBuffer(1, SellBuf, INDICATOR_DATA);
+   SetIndexBuffer(2, SlBuf,   INDICATOR_DATA);
+   SetIndexBuffer(3, Tp1Buf,  INDICATOR_DATA);
+   SetIndexBuffer(4, Tp2Buf,  INDICATOR_DATA);
+   SetIndexBuffer(5, Tp3Buf,  INDICATOR_DATA);
+   PlotIndexSetInteger(0, PLOT_ARROW, 233);
+   PlotIndexSetInteger(1, PLOT_ARROW, 234);
+   PlotIndexSetInteger(0, PLOT_ARROW_SHIFT, 12);
+   PlotIndexSetInteger(1, PLOT_ARROW_SHIFT, -12);
+   for(int p = 0; p < 6; p++)
+      PlotIndexSetDouble(p, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+
+   g_atr = iATR(_Symbol, _Period, InpAtrPeriod);
+   if(g_atr == INVALID_HANDLE)
+      return INIT_FAILED;
+
+   IndicatorSetString(INDICATOR_SHORTNAME, "Harmonic(" + IntegerToString(InpLeft) + "," + IntegerToString(InpRight) + ")");
+   IndicatorSetInteger(INDICATOR_DIGITS, _Digits);
+   return INIT_SUCCEEDED;
+}
+
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+{
+   ObjectsDeleteAll(0, PFX);
+   if(g_atr != INVALID_HANDLE)
+      IndicatorRelease(g_atr);
+}
+
+//+------------------------------------------------------------------+
+int OnCalculate(const int rates_total,
+                const int prev_calculated,
+                const datetime &time[],
+                const double &open[],
+                const double &high[],
+                const double &low[],
+                const double &close[],
+                const long &tick_volume[],
+                const long &volume[],
+                const int &spread[])
+{
+   if(rates_total < InpLeft + InpRight + InpAtrPeriod + 2)
+      return 0;
+   if(BarsCalculated(g_atr) < rates_total)
+      return prev_calculated;   // ATR not ready yet, retry on next tick
+
+   bool full = (prev_calculated == 0);
+   if(full)
+   {
+      ArrayInitialize(BuyBuf,  EMPTY_VALUE);
+      ArrayInitialize(SellBuf, EMPTY_VALUE);
+      ArrayInitialize(SlBuf,   EMPTY_VALUE);
+      ArrayInitialize(Tp1Buf,  EMPTY_VALUE);
+      ArrayInitialize(Tp2Buf,  EMPTY_VALUE);
+      ArrayInitialize(Tp3Buf,  EMPTY_VALUE);
+      ArrayResize(g_price, 0);
+      ArrayResize(g_bar, 0);
+      ArrayResize(g_type, 0);
+      ObjectsDeleteAll(0, PFX);
+      g_drawn = 0;
+      g_processed = MathMax(InpLeft + InpRight, rates_total - InpMaxBars) - 1;
+   }
+   else
+   {
+      for(int i = prev_calculated; i < rates_total; i++)
+         BuyBuf[i] = SellBuf[i] = SlBuf[i] = Tp1Buf[i] = Tp2Buf[i] = Tp3Buf[i] = EMPTY_VALUE;
+   }
+
+   bool newBar = (g_processed < rates_total - 2);
+
+   // closed bars only
+   for(int i = g_processed + 1; i <= rates_total - 2; i++)
+   {
+      int p = i - InpRight;   // candidate pivot confirmed by bar i
+      if(p - InpLeft >= 0)
+      {
+         bool ph = IsPivot(high, p, 1);
+         bool pl = IsPivot(low,  p, -1);
+
+         // on an outside bar, handle the side opposite to the last pivot first
+         int n = ArraySize(g_type);
+         int first = (n > 0 && g_type[n - 1] == 1) ? -1 : 1;
+         for(int s = 0; s < 2; s++)
+         {
+            int side = (s == 0) ? first : -first;
+            if((side == 1 && !ph) || (side == -1 && !pl))
+               continue;
+            if(AddPivot(p, side == 1 ? high[p] : low[p], side))
+               CheckPattern(i, time, open, high, low, close, !full);
+         }
+      }
+      g_processed = i;
+   }
+
+   if(newBar)
+      UpdateProjection(time, high, low, rates_total);
+   CheckZoneTouch(high[rates_total - 1], low[rates_total - 1]);
+   return rates_total;
+}
+
+//+------------------------------------------------------------------+
+bool IsPivot(const double &src[], const int p, const int side)
+{
+   for(int k = p - InpLeft; k <= p + InpRight; k++)
+   {
+      if(k == p)
+         continue;
+      // strict on the left, non-strict on the right: equal highs give one pivot
+      double diff = (src[k] - src[p]) * side;
+      if(diff > 0 || (k < p && diff == 0))
+         return false;
+   }
+   return true;
+}
+
+//+------------------------------------------------------------------+
+//| Keep pivots alternating. Returns true if the last pivot changed. |
+//+------------------------------------------------------------------+
+bool AddPivot(const int bar, const double price, const int type)
+{
+   int n = ArraySize(g_type);
+   if(n > 0)
+   {
+      if(g_bar[n - 1] == bar)
+         return false;
+      if(g_type[n - 1] == type)
+      {
+         if((price - g_price[n - 1]) * type <= 0)
+            return false;       // not more extreme
+         g_price[n - 1] = price;
+         g_bar[n - 1]   = bar;
+         return true;
+      }
+      if((price - g_price[n - 1]) * type <= 0)
+         return false;          // a "high" below the last low (or reverse)
+   }
+   ArrayResize(g_price, n + 1, 1000);
+   ArrayResize(g_bar,   n + 1, 1000);
+   ArrayResize(g_type,  n + 1, 1000);
+   g_price[n] = price;
+   g_bar[n]   = bar;
+   g_type[n]  = type;
+   return true;
+}
+
+//+------------------------------------------------------------------+
+// deviation of v from [lo,hi]; returns -1 when outside the tolerance
+double RatioError(const double v, const double lo, const double hi)
+{
+   if(v < lo * (1.0 - InpTolerance) || v > hi * (1.0 + InpTolerance))
+      return -1;
+   if(v < lo) return (lo - v) / lo;
+   if(v > hi) return (v - hi) / hi;
+   return 0;
+}
+
+//+------------------------------------------------------------------+
+//| Price range where D must fall for pattern k (incl. tolerance).   |
+//| x, a, c are mirrored by m so that XA always points up.           |
+//+------------------------------------------------------------------+
+bool DZone(const int k, const double x, const double a, const double b,
+           const double c, const double m, double &bottom, double &top)
+{
+   double base = (g_pat[k].dMode == D_OF_XA) ? a : c;
+   double leg  = (g_pat[k].dMode == D_OF_XA) ? a - x : c - x;
+   if(leg <= 0)
+      return false;
+   double tol   = g_pat[k].stingray ? 0.0 : InpTolerance;
+   double near_ = base - leg * g_pat[k].dMin * (1.0 - tol);
+   double far_  = base - leg * g_pat[k].dMax * (1.0 + tol);
+   if(g_pat[k].cdMax > 0)
+   {
+      near_ = MathMin(near_, c - (c - b) * g_pat[k].cdMin * (1.0 - InpTolerance));
+      far_  = MathMax(far_,  c - (c - b) * g_pat[k].cdMax * (1.0 + InpTolerance));
+   }
+   near_ = MathMin(near_, c);   // D has to be on the far side of C
+   if(far_ >= near_)
+      return false;
+   bottom = MathMin(far_ * m, near_ * m);
+   top    = MathMax(far_ * m, near_ * m);
+   return true;
+}
+
+//+------------------------------------------------------------------+
+void DrawBox(const string id, const datetime t1, const datetime t2,
+             const double bottom, const double top, const string text,
+             const bool bull)
+{
+   color clr = bull ? InpPrzBullColor : InpPrzBearColor;
+   ObjectCreate(0, id + "box", OBJ_RECTANGLE, 0, t1, top, t2, bottom);
+   ObjectSetInteger(0, id + "box", OBJPROP_FILL, InpPrzFill);
+   ObjectSetInteger(0, id + "box", OBJPROP_BACK, true);
+   ObjectSetInteger(0, id + "box", OBJPROP_WIDTH, 1);
+   StyleObject(id + "box", clr);
+   // label on the outer edge: below a bullish box, above a bearish one
+   Text(id + "boxtxt", t2, bull ? bottom : top, text, clr,
+        bull ? ANCHOR_RIGHT_UPPER : ANCHOR_RIGHT_LOWER);
+}
+
+//+------------------------------------------------------------------+
+//| Rebuild the boxes from the last four pivots, taken as X,A,B,C.   |
+//+------------------------------------------------------------------+
+void UpdateProjection(const datetime &time[], const double &high[],
+                      const double &low[], const int rates_total)
+{
+   ObjectsDeleteAll(0, PFX + "PRZ_");
+   ArrayResize(g_zone, 0);
+
+   int n = ArraySize(g_type);
+   if(n < 4)
+      return;
+
+   bool   bull = (g_type[n - 1] == 1);   // C is a high, so D will be a low
+   double m    = bull ? 1.0 : -1.0;
+   double x = g_price[n - 4] * m, a = g_price[n - 3] * m,
+          b = g_price[n - 2] * m, c = g_price[n - 1] * m;
+
+   double xa = a - x, ab = a - b, bc = c - b;
+   if(xa <= 0 || ab <= 0 || bc <= 0)
+      return;
+
+   // extremes since C (closed bars)
+   int    cBar = g_bar[n - 1];
+   double maxH = -DBL_MAX, minL = DBL_MAX;
+   for(int i = cBar + 1; i <= rates_total - 2; i++)
+   {
+      maxH = MathMax(maxH, high[i]);
+      minL = MathMin(minL, low[i]);
+   }
+   // price went past C: the structure is no longer valid
+   if((bull && maxH > g_price[n - 1]) || (!bull && minL < g_price[n - 1]))
+      return;
+
+   for(int k = 0; k < ArraySize(g_pat); k++)
+   {
+      if(RatioError(ab / xa, g_pat[k].abMin, g_pat[k].abMax) < 0)
+         continue;
+      double cr = (g_pat[k].cMode == C_OF_AB) ? bc / ab : (c - x) / xa;
+      if(RatioError(cr, g_pat[k].cMin, g_pat[k].cMax) < 0)
+         continue;
+
+      double bottom, top;
+      if(!DZone(k, x, a, b, c, m, bottom, top))
+         continue;
+      // price already broke through the far side
+      if((bull && minL < bottom) || (!bull && maxH > top))
+         continue;
+
+      int z = ArraySize(g_zone);
+      ArrayResize(g_zone, z + 1);
+      g_zone[z].name   = (bull ? "Bullish " : "Bearish ") + g_pat[k].name;
+      g_zone[z].key    = g_zone[z].name + "|" + IntegerToString((long)time[cBar]);
+      g_zone[z].bull   = bull;
+      g_zone[z].bottom = bottom;
+      g_zone[z].top    = top;
+
+      if(!InpShowPrz)
+         continue;
+
+      string id = PFX + "PRZ_" + IntegerToString(k) + "_";
+      DrawBox(id, time[cBar], time[rates_total - 1] + InpPrzBars * PeriodSeconds(),
+              bottom, top,
+              "PRZ " + g_zone[z].name + "  " + DoubleToString(bottom, _Digits) +
+              " - " + DoubleToString(top, _Digits), bull);
+
+      // dotted X-A-B-C outline plus the projected leg to the box
+      color clr = bull ? InpPrzBullColor : InpPrzBearColor;
+      for(int j = 0; j < 3; j++)
+         Line(id + "leg" + IntegerToString(j), time[g_bar[n - 4 + j]], g_price[n - 4 + j],
+              time[g_bar[n - 3 + j]], g_price[n - 3 + j], clr, 1, STYLE_DOT);
+      Line(id + "cd", time[cBar], g_price[n - 1], time[rates_total - 1] + PeriodSeconds(),
+           bull ? top : bottom, clr, 1, STYLE_DOT);
+   }
+   ChartRedraw();
+}
+
+//+------------------------------------------------------------------+
+//| Runs on every tick: alert once when price reaches a zone.        |
+//+------------------------------------------------------------------+
+void CheckZoneTouch(const double barHigh, const double barLow)
+{
+   if(!InpPrzAlert)
+      return;
+   for(int z = 0; z < ArraySize(g_zone); z++)
+   {
+      if(barLow > g_zone[z].top || barHigh < g_zone[z].bottom)
+         continue;
+
+      bool done = false;
+      for(int j = 0; j < ArraySize(g_alerted); j++)
+         if(g_alerted[j] == g_zone[z].key)
+         {
+            done = true;
+            break;
+         }
+      if(done)
+         continue;
+
+      int n = ArraySize(g_alerted);
+      ArrayResize(g_alerted, n + 1, 100);
+      g_alerted[n] = g_zone[z].key;
+
+      string msg = StringFormat("%s %s: price in PRZ %s (%s - %s)", _Symbol,
+                                StringSubstr(EnumToString((ENUM_TIMEFRAMES)_Period), 7),
+                                g_zone[z].name,
+                                DoubleToString(g_zone[z].bottom, _Digits),
+                                DoubleToString(g_zone[z].top, _Digits));
+      Alert(msg);
+      if(InpPush) SendNotification(msg);
+   }
+}
+
+//+------------------------------------------------------------------+
+bool HasCandleSignal(const int from, const int to, const bool bull,
+                     const double &open[], const double &high[],
+                     const double &low[], const double &close[])
+{
+   for(int i = MathMax(1, from); i <= to; i++)
+   {
+      double range = high[i] - low[i];
+      if(range <= 0)
+         continue;
+      double body  = MathAbs(close[i] - open[i]);
+      double upper = high[i] - MathMax(open[i], close[i]);
+      double lower = MathMin(open[i], close[i]) - low[i];
+
+      if(bull)
+      {
+         bool pin = lower >= 2.0 * body && lower >= 0.5 * range;
+         bool eng = close[i] > open[i] && close[i - 1] < open[i - 1] &&
+                    close[i] >= open[i - 1] && open[i] <= close[i - 1];
+         if(pin || eng) return true;
+      }
+      else
+      {
+         bool pin = upper >= 2.0 * body && upper >= 0.5 * range;
+         bool eng = close[i] < open[i] && close[i - 1] > open[i - 1] &&
+                    close[i] <= open[i - 1] && open[i] >= close[i - 1];
+         if(pin || eng) return true;
+      }
+   }
+   return false;
+}
+
+//+------------------------------------------------------------------+
+void CheckPattern(const int i, const datetime &time[],
+                  const double &open[], const double &high[],
+                  const double &low[], const double &close[],
+                  const bool live)
+{
+   int n = ArraySize(g_type);
+   if(n < 5)
+      return;
+
+   double X = g_price[n - 5], A = g_price[n - 4], B = g_price[n - 3],
+          C = g_price[n - 2], D = g_price[n - 1];
+   bool bull = (g_type[n - 1] == -1);   // D is a low
+
+   // mirror bearish so both directions use the same geometry (XA goes up)
+   double m  = bull ? 1.0 : -1.0;
+   double x = X * m, a = A * m, b = B * m, c = C * m, d = D * m;
+
+   double xa = a - x, ab = a - b, bc = c - b, cd = c - d;
+   if(xa <= 0 || ab <= 0 || bc <= 0 || cd <= 0)
+      return;
+   double xc = c - x;
+
+   int    best    = -1;
+   double bestErr = DBL_MAX;
+   for(int k = 0; k < ArraySize(g_pat); k++)
+   {
+      double e1 = RatioError(ab / xa, g_pat[k].abMin, g_pat[k].abMax);
+      if(e1 < 0) continue;
+
+      double cr = (g_pat[k].cMode == C_OF_AB) ? bc / ab : xc / xa;
+      double e2 = RatioError(cr, g_pat[k].cMin, g_pat[k].cMax);
+      if(e2 < 0) continue;
+
+      if(g_pat[k].dMode == D_OF_XC && xc <= 0) continue;
+      double dr = (g_pat[k].dMode == D_OF_XA) ? (a - d) / xa : (c - d) / xc;
+      double e3 = RatioError(dr, g_pat[k].dMin, g_pat[k].dMax);
+      if(g_pat[k].stingray && (dr < g_pat[k].dMin || dr > g_pat[k].dMax))
+         e3 = -1;
+      if(e3 < 0) continue;
+
+      double e4 = 0;
+      if(g_pat[k].cdMax > 0)
+         e4 = RatioError(cd / bc, g_pat[k].cdMin, g_pat[k].cdMax);
+      if(e4 < 0) continue;
+
+      if(e1 + e2 + e3 + e4 < bestErr)
+      {
+         bestErr = e1 + e2 + e3 + e4;
+         best    = k;
+      }
+   }
+   if(best < 0)
+      return;
+
+   if(InpCandleConfirm && !HasCandleSignal(g_bar[n - 1], i, bull, open, high, low, close))
+      return;
+
+   double atr[1];
+   if(CopyBuffer(g_atr, 0, time[i], 1, atr) != 1)
+      return;
+
+   // SL beyond whichever of X / D is further; TPs retrace CD from D.
+   // Stingray: SL beyond the far edge of the PRZ; TPs retrace AD from D.
+   bool   sting  = g_pat[best].stingray;
+   double slBase = sting ? A - (A - X) * g_pat[best].dMax
+                         : (bull ? MathMin(X, D) : MathMax(X, D));
+   double tpFrom = sting ? A : C;
+   double sl  = bull ? slBase - InpSlAtr * atr[0] : slBase + InpSlAtr * atr[0];
+   double tp1 = D + (tpFrom - D) * InpTp1;
+   double tp2 = D + (tpFrom - D) * InpTp2;
+   double tp3 = D + (tpFrom - D) * InpTp3;
+
+   if(bull) BuyBuf[i]  = low[i];
+   else     SellBuf[i] = high[i];
+   SlBuf[i]  = sl;
+   Tp1Buf[i] = tp1;
+   Tp2Buf[i] = tp2;
+   Tp3Buf[i] = tp3;
+
+   string title = (bull ? "Bullish " : "Bearish ") + g_pat[best].name;
+   DrawPattern(title, bull, g_pat[best].dMode, time, i, sl, tp1, tp2, tp3);
+
+   double bottom, top;
+   if(InpShowPrz && InpMaxPatterns > 0 && DZone(best, x, a, b, c, m, bottom, top))
+      DrawBox(PFX + IntegerToString(g_drawn) + "_", time[g_bar[n - 2]], time[i],
+              bottom, top, "PRZ", bull);
+
+   // alert only for the bar that has just closed
+   if(live && i == ArraySize(time) - 2)
+   {
+      string msg = StringFormat("%s %s: %s | entry %s SL %s TP1 %s TP2 %s",
+                                _Symbol, StringSubstr(EnumToString((ENUM_TIMEFRAMES)_Period), 7), title,
+                                DoubleToString(close[i], _Digits), DoubleToString(sl, _Digits),
+                                DoubleToString(tp1, _Digits), DoubleToString(tp2, _Digits));
+      if(InpAlert) Alert(msg);
+      if(InpPush)  SendNotification(msg);
+   }
+}
+
+//+------------------------------------------------------------------+
+void StyleObject(const string name, const color clr)
+{
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+}
+
+void Line(const string name, const datetime t1, const double p1,
+          const datetime t2, const double p2, const color clr,
+          const int width, const ENUM_LINE_STYLE style)
+{
+   ObjectCreate(0, name, OBJ_TREND, 0, t1, p1, t2, p2);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, width);
+   ObjectSetInteger(0, name, OBJPROP_STYLE, style);
+   ObjectSetInteger(0, name, OBJPROP_RAY_RIGHT, false);
+   StyleObject(name, clr);
+}
+
+void Text(const string name, const datetime t, const double price,
+          const string text, const color clr, const ENUM_ANCHOR_POINT anchor)
+{
+   ObjectCreate(0, name, OBJ_TEXT, 0, t, price);
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 8);
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, anchor);
+   StyleObject(name, clr);
+}
+
+//+------------------------------------------------------------------+
+void DrawPattern(const string title, const bool bull, const int dMode,
+                 const datetime &time[],
+                 const int i, const double sl, const double tp1,
+                 const double tp2, const double tp3)
+{
+   g_drawn++;
+   if(g_drawn > InpMaxPatterns)
+      ObjectsDeleteAll(0, PFX + IntegerToString(g_drawn - InpMaxPatterns) + "_");
+   if(InpMaxPatterns <= 0)
+      return;
+
+   string id  = PFX + IntegerToString(g_drawn) + "_";
+   color  clr = bull ? InpBullColor : InpBearColor;
+   int    n   = ArraySize(g_type);
+
+   datetime t[5];
+   double   v[5];
+   string   letter[5] = {"X", "A", "B", "C", "D"};
+   for(int k = 0; k < 5; k++)
+   {
+      t[k] = time[g_bar[n - 5 + k]];
+      v[k] = g_price[n - 5 + k];
+   }
+
+   for(int k = 0; k < 4; k++)
+      Line(id + "leg" + IntegerToString(k), t[k], v[k], t[k + 1], v[k + 1], clr, 2, STYLE_SOLID);
+   Line(id + "xb", t[0], v[0], t[2], v[2], clr, 1, STYLE_DOT);
+   Line(id + "bd", t[2], v[2], t[4], v[4], clr, 1, STYLE_DOT);
+   Line(id + "xd", t[0], v[0], t[4], v[4], clr, 1, STYLE_DOT);
+
+   for(int k = 0; k < 5; k++)
+   {
+      bool isHigh = (g_type[n - 5 + k] == 1);
+      Text(id + "pt" + IntegerToString(k), t[k], v[k], letter[k], clr,
+           isHigh ? ANCHOR_LOWER : ANCHOR_UPPER);
+   }
+
+   // name and measured ratios, placed beyond D
+   double xa = MathAbs(v[1] - v[0]), ab = MathAbs(v[2] - v[1]);
+   string dText = (dMode == D_OF_XA)
+                  ? StringFormat("AD/XA=%.3f", MathAbs(v[1] - v[4]) / xa)
+                  : StringFormat("CD/XC=%.3f", MathAbs(v[3] - v[4]) / MathAbs(v[3] - v[0]));
+   string info = StringFormat("%s  AB=%.3f BC=%.3f %s", title,
+                              ab / xa, MathAbs(v[3] - v[2]) / ab, dText);
+   double off = MathAbs(v[3] - v[4]) * 0.08;
+   Text(id + "name", t[4], bull ? v[4] - off : v[4] + off, info, clr,
+        bull ? ANCHOR_UPPER : ANCHOR_LOWER);
+
+   if(!InpShowLevels)
+      return;
+
+   datetime t1 = time[i];
+   datetime t2 = t1 + InpLevelBars * PeriodSeconds();
+   double   level[4];
+   level[0] = sl; level[1] = tp1; level[2] = tp2; level[3] = tp3;
+   string   tag[4] = {"SL", "TP1", "TP2", "TP3"};
+   for(int k = 0; k < 4; k++)
+   {
+      color lc = (k == 0) ? clrRed : clrLimeGreen;
+      Line(id + "lv" + IntegerToString(k), t1, level[k], t2, level[k], lc, 1, STYLE_DASH);
+      Text(id + "lt" + IntegerToString(k), t2, level[k],
+           tag[k] + " " + DoubleToString(level[k], _Digits), lc, ANCHOR_LEFT);
+   }
+}
+//+------------------------------------------------------------------+
