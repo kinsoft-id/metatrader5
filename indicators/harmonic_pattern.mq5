@@ -44,8 +44,8 @@
 #property indicator_type6   DRAW_NONE
 
 input group "Pivot"
-input int    InpLeft          = 5;      // Pivot: bars on the left
-input int    InpRight         = 3;      // Pivot: bars on the right (confirmation delay)
+input int    InpLeft          = 8;      // Pivot: bars on the left
+input int    InpRight         = 4;      // Pivot: bars on the right (confirmation delay)
 input int    InpMaxBars       = 3000;   // Max bars to analyze
 
 input group "Ratio"
@@ -74,9 +74,11 @@ input group "Signal and levels"
 input bool   InpCandleConfirm = false;  // Require pin bar / engulfing at D..confirmation
 input int    InpAtrPeriod     = 14;     // ATR period (SL buffer)
 input double InpSlAtr         = 0.5;    // SL buffer beyond X/D (Stingray: PRZ), in ATR
-input double InpTp1           = 0.382;  // TP1: retracement of CD (Stingray: AD)
-input double InpTp2           = 0.618;  // TP2: retracement of CD (Stingray: AD)
-input double InpTp3           = 1.0;    // TP3: retracement of CD (Stingray: AD)
+input double InpTp1           = 0.382;  // TP1: retracement of AD (5-0: CD)
+input double InpTp2           = 0.618;  // TP2: retracement of AD (5-0: CD)
+input double InpTp3           = 1.0;    // TP3: retracement of AD (5-0: CD)
+
+input double InpMinRR         = 1.0;    // Min reward:risk to TP1 for a signal (0 = off)
 
 input group "PRZ (projected D zone)"
 input bool   InpShowPrz       = true;   // Show PRZ boxes
@@ -145,6 +147,7 @@ int      g_type[];        // +1 = high, -1 = low
 
 int      g_processed = -1; // last closed bar already processed
 int      g_drawn     = 0;  // running pattern id
+int      g_skipped   = 0;  // patterns drawn without a signal (reward:risk)
 
 //+------------------------------------------------------------------+
 void AddPattern(const bool on, const string name,
@@ -284,6 +287,7 @@ int OnCalculate(const int rates_total,
       ArrayResize(g_type, 0);
       ObjectsDeleteAll(0, PFX);
       g_drawn = 0;
+      g_skipped = 0;
       g_processed = MathMax(InpLeft + InpRight, rates_total - InpMaxBars) - 1;
    }
    else
@@ -322,8 +326,8 @@ int OnCalculate(const int rates_total,
       UpdateProjection(time, high, low, rates_total);
    if(full)
    {
-      PrintFormat("Harmonic: %d bars, %d pivots, %d patterns, %d PRZ",
-                  rates_total, ArraySize(g_type), g_drawn, ArraySize(g_zone));
+      PrintFormat("Harmonic: %d bars, %d pivots, %d patterns, %d without signal (R:R), %d PRZ",
+                  rates_total, ArraySize(g_type), g_drawn, g_skipped, ArraySize(g_zone));
       ChartRedraw();
    }
    CheckZoneTouch(high[rates_total - 1], low[rates_total - 1]);
@@ -700,15 +704,16 @@ void CheckPattern(const int i, const datetime &time[],
 
    double atr = Atr(i, high, low, close);
 
-   // SL beyond whichever of X / D is further; TPs retrace CD from D.
-   // Stingray: SL beyond the far edge of the PRZ; TPs retrace AD from D.
+   // SL beyond whichever of X / D is further; TPs retrace AD from D.
+   // Stingray and 5-0: SL beyond the far edge of the PRZ.
    bool   sting  = g_pat[best].stingray;
    bool   only4  = g_pat[best].four;
    if(only4)
       X = D;              // no X point: the stop goes beyond D
    double slBase = sting ? A - (A - X) * g_pat[best].dMax
                          : (bull ? MathMin(X, D) : MathMax(X, D));
-   double tpFrom = sting ? A : C;
+   // in a 5-0, D ends right next to A, so its targets come from CD instead
+   double tpFrom = (g_pat[best].dMode == D_OF_BC && g_pat[best].wMax == 0) ? C : A;
    // 5-0: D sits inside BC, so X is not its invalidation; use the zone edge
    double bottom, top;
    bool   hasZone = DZone(best, x, a, b, c, m, bottom, top);
@@ -719,22 +724,34 @@ void CheckPattern(const int i, const datetime &time[],
    double tp2 = D + (tpFrom - D) * InpTp2;
    double tp3 = D + (tpFrom - D) * InpTp3;
 
-   if(bull) BuyBuf[i]  = low[i];
-   else     SellBuf[i] = high[i];
-   SlBuf[i]  = sl;
-   Tp1Buf[i] = tp1;
-   Tp2Buf[i] = tp2;
-   Tp3Buf[i] = tp3;
+   // the signal is late by InpRight bars: when too little is left the
+   // pattern is still drawn, but without arrow, buffers, SL/TP and alert
+   double risk   = (close[i] - sl) * m;
+   double reward = (tp1 - close[i]) * m;
+   bool   signal = (InpMinRR <= 0 || (risk > 0 && reward >= InpMinRR * risk));
+
+   if(signal)
+   {
+      if(bull) BuyBuf[i]  = low[i];
+      else     SellBuf[i] = high[i];
+      SlBuf[i]  = sl;
+      Tp1Buf[i] = tp1;
+      Tp2Buf[i] = tp2;
+      Tp3Buf[i] = tp3;
+   }
+   else
+      g_skipped++;
 
    string title = (bull ? "Bullish " : "Bearish ") + g_pat[best].name;
-   DrawPattern(title, bull, g_pat[best].dMode, only4, g_pat[best].wMax > 0, time, i, sl, tp1, tp2, tp3);
+   DrawPattern(title, bull, g_pat[best].dMode, only4, g_pat[best].wMax > 0, time, i, sl, tp1, tp2, tp3,
+               signal);
 
    if(InpShowPrz && InpMaxPatterns > 0 && hasZone)
       DrawBox(PFX + IntegerToString(g_drawn) + "_", time[g_bar[n - 2]], time[i],
               bottom, top, "PRZ", bull);
 
    // alert only for the bar that has just closed
-   if(live && i == ArraySize(time) - 2)
+   if(signal && live && i == ArraySize(time) - 2)
    {
       string msg = StringFormat("%s %s: %s | entry %s SL %s TP1 %s TP2 %s",
                                 _Symbol, StringSubstr(EnumToString((ENUM_TIMEFRAMES)_Period), 7), title,
@@ -778,7 +795,7 @@ void Text(const string name, const datetime t, const double price,
 void DrawPattern(const string title, const bool bull, const int dMode,
                  const bool four, const bool drives, const datetime &time[],
                  const int i, const double sl, const double tp1,
-                 const double tp2, const double tp3)
+                 const double tp2, const double tp3, const bool signal)
 {
    g_drawn++;
    if(g_drawn > InpMaxPatterns)
@@ -849,7 +866,7 @@ void DrawPattern(const string title, const bool bull, const int dMode,
    Text(id + "name", t[4], bull ? v[4] - off : v[4] + off, info, clr,
         bull ? ANCHOR_UPPER : ANCHOR_LOWER);
 
-   if(!InpShowLevels)
+   if(!InpShowLevels || !signal)
       return;
 
    datetime t1 = time[i];
