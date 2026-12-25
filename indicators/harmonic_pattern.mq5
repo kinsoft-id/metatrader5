@@ -1,6 +1,6 @@
 //+------------------------------------------------------------------+
 //|                                           harmonic_pattern.mq5   |
-//|  XABCD harmonic patterns: Gartley, Bat, Butterfly, Crab,         |
+//|  XABCD harmonic patterns and ABCD (AB=CD): Gartley, Bat, Butterfly, Crab,         |
 //|  Deep Crab, Alternate Bat, Cypher, Shark, 5-0, Stingray.         |
 //|  Ratios: "Harmonic Pattern Trading: Ultimate Guide for 2025"     |
 //|  (TradingView, ProjectSyndicate).                                |
@@ -10,6 +10,10 @@
 //|  Shark D is 0.886-1.13 of XA (0X in the original O-X-A-B-C).     |
 //|  Stingray (Bang Rey, Edi, Aris): D = 1.272-1.414 of XA, from    |
 //|  their chart examples. AB and BC ranges are assumptions.         |
+//|  AB=CD and its 1.27 / 1.618 alternates (four points, no X) also  |
+//|  follow harmonictrader.com. XABCD patterns take priority.        |
+//|  White / Black Swan (LuxAlgo list) and 3-Drives come from        |
+//|  third-party sources; no primary definition was found.           |
 //|                                                                  |
 //|  PRZ boxes are projected once X, A, B, C are confirmed, i.e.    |
 //|  before D exists.                                                |
@@ -60,6 +64,11 @@ input bool   InpCypher        = true;   // Cypher
 input bool   InpShark         = true;   // Shark
 input bool   InpFiveO         = true;   // 5-0
 input bool   InpStingray      = true;   // Stingray
+input bool   InpThreeDrives   = true;   // 3-Drives
+input bool   InpWhiteSwan     = true;   // White Swan
+input bool   InpBlackSwan     = true;   // Black Swan
+input bool   InpAbcd          = true;   // AB=CD
+input bool   InpAltAbcd       = true;   // Alternate AB=CD (1.27, 1.618)
 
 input group "Signal and levels"
 input bool   InpCandleConfirm = false;  // Require pin bar / engulfing at D..confirmation
@@ -94,6 +103,7 @@ input bool   InpPush          = false;  // Push notification (signal and PRZ)
 #define D_OF_XA 0   // |A-D| / |XA|
 #define D_OF_XC 1   // |C-D| / |XC|
 #define D_OF_BC 2   // |C-D| / |BC|
+#define D_OF_AB 3   // |C-D| / |AB|
 // How the C ratio is measured
 #define C_OF_AB 0   // |BC| / |AB|
 #define C_OF_XA 1   // |XC| / |XA|
@@ -109,6 +119,8 @@ struct Pattern
    double cdMin, cdMax;   // |CD| / |BC|, cdMax = 0: not checked
    bool   stingray;       // exact D range, SL beyond PRZ, TP on AD
    bool   abcd;           // D zone spans from dMin to the AB=CD level
+   bool   four;           // four-point ABCD pattern, X is not used
+   double wMin, wMax;     // 3-Drives: |XA| / |0X|, wMax = 0: no point 0
 };
 
 Pattern  g_pat[];
@@ -140,7 +152,9 @@ void AddPattern(const bool on, const string name,
                 const double cMin, const double cMax, const int cMode,
                 const double dMin, const double dMax, const int dMode,
                 const double cdMin = 0.0, const double cdMax = 0.0,
-                const bool stingray = false, const bool abcd = false)
+                const bool stingray = false, const bool abcd = false,
+                const bool four = false,
+                const double wMin = 0.0, const double wMax = 0.0)
 {
    if(!on)
       return;
@@ -153,6 +167,8 @@ void AddPattern(const bool on, const string name,
    g_pat[n].cdMin = cdMin;  g_pat[n].cdMax = cdMax;
    g_pat[n].stingray = stingray;
    g_pat[n].abcd = abcd;
+   g_pat[n].four = four;
+   g_pat[n].wMin = wMin;    g_pat[n].wMax = wMax;
 }
 
 //+------------------------------------------------------------------+
@@ -197,6 +213,23 @@ int OnInit()
    // AB 0.382-0.618 and BC 0.382-0.886 cover both examples (0.52; 0.58 and 0.75)
    AddPattern(InpStingray,  "Stingray",  0.382, 0.618, 0.382, 0.886, C_OF_AB, 1.272, 1.414, D_OF_XA,
               0.0, 0.0, true);
+
+   AddPattern(InpWhiteSwan,  "White Swan", 0.382, 0.724, 2.000, 4.237, C_OF_AB, 0.236, 0.886, D_OF_XA,
+              0.500, 0.886);
+   AddPattern(InpBlackSwan,  "Black Swan", 1.382, 2.618, 0.236, 0.500, C_OF_AB, 1.128, 2.618, D_OF_XA,
+              1.128, 2.000);
+   // 3-Drives: points 0-1-A-2-B-3, where 1,A,2,B,3 are X,A,B,C,D here
+   AddPattern(InpThreeDrives, "3-Drives",  1.272, 1.618, 0.618, 0.786, C_OF_AB, 1.272, 1.618, D_OF_BC,
+              0.0, 0.0, false, false, false, 0.618, 0.786);
+
+   // C retraces 0.382-0.886 of AB. CD/BC is the converging BC projection:
+   // 1.13-2.618 for AB=CD, 1.618-2.24 for the alternates
+   AddPattern(InpAbcd,      "AB=CD",       0, 0, 0.382, 0.886, C_OF_AB, 1.000, 1.000, D_OF_AB,
+              1.130, 2.618, false, false, true);
+   AddPattern(InpAltAbcd,   "AB=CD 1.27",  0, 0, 0.382, 0.886, C_OF_AB, 1.270, 1.270, D_OF_AB,
+              1.618, 2.240, false, false, true);
+   AddPattern(InpAltAbcd,   "AB=CD 1.618", 0, 0, 0.382, 0.886, C_OF_AB, 1.618, 1.618, D_OF_AB,
+              1.618, 2.240, false, false, true);
 
    SetIndexBuffer(0, BuyBuf,  INDICATOR_DATA);
    SetIndexBuffer(1, SellBuf, INDICATOR_DATA);
@@ -378,7 +411,8 @@ bool DZone(const int k, const double x, const double a, const double b,
 {
    double base = (g_pat[k].dMode == D_OF_XA) ? a : c;
    double leg  = (g_pat[k].dMode == D_OF_XA) ? a - x :
-                 (g_pat[k].dMode == D_OF_XC) ? c - x : c - b;
+                 (g_pat[k].dMode == D_OF_XC) ? c - x :
+                 (g_pat[k].dMode == D_OF_AB) ? a - b : c - b;
    if(leg <= 0)
       return false;
    double tol   = g_pat[k].stingray ? 0.0 : InpTolerance;
@@ -425,16 +459,17 @@ void UpdateProjection(const datetime &time[], const double &high[],
    ArrayResize(g_zone, 0);
 
    int n = ArraySize(g_type);
-   if(n < 4)
+   if(n < 3)
       return;
 
+   bool   hasX = (n >= 4);
    bool   bull = (g_type[n - 1] == 1);   // C is a high, so D will be a low
    double m    = bull ? 1.0 : -1.0;
-   double x = g_price[n - 4] * m, a = g_price[n - 3] * m,
+   double x = g_price[hasX ? n - 4 : n - 3] * m, a = g_price[n - 3] * m,
           b = g_price[n - 2] * m, c = g_price[n - 1] * m;
 
    double xa = a - x, ab = a - b, bc = c - b;
-   if(xa <= 0 || ab <= 0 || bc <= 0)
+   if(ab <= 0 || bc <= 0)
       return;
 
    // extremes since C (closed bars)
@@ -451,8 +486,16 @@ void UpdateProjection(const datetime &time[], const double &high[],
 
    for(int k = 0; k < ArraySize(g_pat); k++)
    {
-      if(RatioError(ab / xa, g_pat[k].abMin, g_pat[k].abMax) < 0)
+      if(!g_pat[k].four &&
+         (!hasX || xa <= 0 || RatioError(ab / xa, g_pat[k].abMin, g_pat[k].abMax) < 0))
          continue;
+      if(g_pat[k].wMax > 0)
+      {
+         if(n < 5) continue;
+         double w = g_price[n - 5] * m;
+         if(w <= x || RatioError(xa / (w - x), g_pat[k].wMin, g_pat[k].wMax) < 0)
+            continue;
+      }
       double cr = (g_pat[k].cMode == C_OF_AB) ? bc / ab : (c - x) / xa;
       if(RatioError(cr, g_pat[k].cMin, g_pat[k].cMax) < 0)
          continue;
@@ -483,7 +526,10 @@ void UpdateProjection(const datetime &time[], const double &high[],
 
       // dotted X-A-B-C outline plus the projected leg to the box
       color clr = bull ? InpPrzBullColor : InpPrzBearColor;
-      for(int j = 0; j < 3; j++)
+      if(g_pat[k].wMax > 0)
+         Line(id + "w", time[g_bar[n - 5]], g_price[n - 5],
+              time[g_bar[n - 4]], g_price[n - 4], clr, 1, STYLE_DOT);
+      for(int j = g_pat[k].four ? 1 : 0; j < 3; j++)
          Line(id + "leg" + IntegerToString(j), time[g_bar[n - 4 + j]], g_price[n - 4 + j],
               time[g_bar[n - 3 + j]], g_price[n - 3 + j], clr, 1, STYLE_DOT);
       Line(id + "cd", time[cBar], g_price[n - 1], time[rates_total - 1] + PeriodSeconds(),
@@ -581,10 +627,11 @@ void CheckPattern(const int i, const datetime &time[],
                   const bool live)
 {
    int n = ArraySize(g_type);
-   if(n < 5)
+   if(n < 4)
       return;
 
-   double X = g_price[n - 5], A = g_price[n - 4], B = g_price[n - 3],
+   bool   hasX = (n >= 5);
+   double X = g_price[hasX ? n - 5 : n - 4], A = g_price[n - 4], B = g_price[n - 3],
           C = g_price[n - 2], D = g_price[n - 1];
    bool bull = (g_type[n - 1] == -1);   // D is a low
 
@@ -593,7 +640,7 @@ void CheckPattern(const int i, const datetime &time[],
    double x = X * m, a = A * m, b = B * m, c = C * m, d = D * m;
 
    double xa = a - x, ab = a - b, bc = c - b, cd = c - d;
-   if(xa <= 0 || ab <= 0 || bc <= 0 || cd <= 0)
+   if(ab <= 0 || bc <= 0 || cd <= 0)
       return;
    double xc = c - x;
 
@@ -601,7 +648,10 @@ void CheckPattern(const int i, const datetime &time[],
    double bestErr = DBL_MAX;
    for(int k = 0; k < ArraySize(g_pat); k++)
    {
-      double e1 = RatioError(ab / xa, g_pat[k].abMin, g_pat[k].abMax);
+      bool four = g_pat[k].four;
+      if(!four && (!hasX || xa <= 0)) continue;
+
+      double e1 = four ? 0.0 : RatioError(ab / xa, g_pat[k].abMin, g_pat[k].abMax);
       if(e1 < 0) continue;
 
       double cr = (g_pat[k].cMode == C_OF_AB) ? bc / ab : xc / xa;
@@ -610,7 +660,8 @@ void CheckPattern(const int i, const datetime &time[],
 
       if(g_pat[k].dMode == D_OF_XC && xc <= 0) continue;
       double dr = (g_pat[k].dMode == D_OF_XA) ? (a - d) / xa :
-                  (g_pat[k].dMode == D_OF_XC) ? cd / xc : cd / bc;
+                  (g_pat[k].dMode == D_OF_XC) ? cd / xc :
+                  (g_pat[k].dMode == D_OF_AB) ? cd / ab : cd / bc;
       double lo, hi;
       DRange(k, ab, bc, lo, hi);
       double e3 = RatioError(dr, lo, hi);
@@ -623,9 +674,21 @@ void CheckPattern(const int i, const datetime &time[],
          e4 = RatioError(cd / bc, g_pat[k].cdMin, g_pat[k].cdMax);
       if(e4 < 0) continue;
 
-      if(e1 + e2 + e3 + e4 < bestErr)
+      double e5 = 0;
+      if(g_pat[k].wMax > 0)
       {
-         bestErr = e1 + e2 + e3 + e4;
+         if(n < 6) continue;
+         double w = g_price[n - 6] * m;
+         if(w <= x) continue;
+         e5 = RatioError(xa / (w - x), g_pat[k].wMin, g_pat[k].wMax);
+         if(e5 < 0) continue;
+      }
+
+      // any XABCD match outranks a plain ABCD
+      double err = e1 + e2 + e3 + e4 + e5 + (four ? 10.0 : 0.0);
+      if(err < bestErr)
+      {
+         bestErr = err;
          best    = k;
       }
    }
@@ -640,6 +703,9 @@ void CheckPattern(const int i, const datetime &time[],
    // SL beyond whichever of X / D is further; TPs retrace CD from D.
    // Stingray: SL beyond the far edge of the PRZ; TPs retrace AD from D.
    bool   sting  = g_pat[best].stingray;
+   bool   only4  = g_pat[best].four;
+   if(only4)
+      X = D;              // no X point: the stop goes beyond D
    double slBase = sting ? A - (A - X) * g_pat[best].dMax
                          : (bull ? MathMin(X, D) : MathMax(X, D));
    double tpFrom = sting ? A : C;
@@ -661,7 +727,7 @@ void CheckPattern(const int i, const datetime &time[],
    Tp3Buf[i] = tp3;
 
    string title = (bull ? "Bullish " : "Bearish ") + g_pat[best].name;
-   DrawPattern(title, bull, g_pat[best].dMode, time, i, sl, tp1, tp2, tp3);
+   DrawPattern(title, bull, g_pat[best].dMode, only4, g_pat[best].wMax > 0, time, i, sl, tp1, tp2, tp3);
 
    if(InpShowPrz && InpMaxPatterns > 0 && hasZone)
       DrawBox(PFX + IntegerToString(g_drawn) + "_", time[g_bar[n - 2]], time[i],
@@ -710,7 +776,7 @@ void Text(const string name, const datetime t, const double price,
 
 //+------------------------------------------------------------------+
 void DrawPattern(const string title, const bool bull, const int dMode,
-                 const datetime &time[],
+                 const bool four, const bool drives, const datetime &time[],
                  const int i, const double sl, const double tp1,
                  const double tp2, const double tp3)
 {
@@ -727,19 +793,35 @@ void DrawPattern(const string title, const bool bull, const int dMode,
    datetime t[5];
    double   v[5];
    string   letter[5] = {"X", "A", "B", "C", "D"};
-   for(int k = 0; k < 5; k++)
+   int first = four ? 1 : 0;   // ABCD has no X
+   for(int k = first; k < 5; k++)
    {
       t[k] = time[g_bar[n - 5 + k]];
       v[k] = g_price[n - 5 + k];
    }
 
-   for(int k = 0; k < 4; k++)
-      Line(id + "leg" + IntegerToString(k), t[k], v[k], t[k + 1], v[k + 1], clr, 2, STYLE_SOLID);
-   Line(id + "xb", t[0], v[0], t[2], v[2], clr, 1, STYLE_DOT);
-   Line(id + "bd", t[2], v[2], t[4], v[4], clr, 1, STYLE_DOT);
-   Line(id + "xd", t[0], v[0], t[4], v[4], clr, 1, STYLE_DOT);
+   if(drives)
+   {
+      string drive[5] = {"1", "A", "2", "B", "3"};
+      for(int k = 0; k < 5; k++)
+         letter[k] = drive[k];
+      Line(id + "w", time[g_bar[n - 6]], g_price[n - 6], t[0], v[0], clr, 2, STYLE_SOLID);
+      Text(id + "pt0w", time[g_bar[n - 6]], g_price[n - 6], "0", clr,
+           g_type[n - 6] == 1 ? ANCHOR_LOWER : ANCHOR_UPPER);
+   }
 
-   for(int k = 0; k < 5; k++)
+   for(int k = first; k < 4; k++)
+      Line(id + "leg" + IntegerToString(k), t[k], v[k], t[k + 1], v[k + 1], clr, 2, STYLE_SOLID);
+   Line(id + "bd", t[2], v[2], t[4], v[4], clr, 1, STYLE_DOT);
+   if(four)
+      Line(id + "ac", t[1], v[1], t[3], v[3], clr, 1, STYLE_DOT);
+   else
+   {
+      Line(id + "xb", t[0], v[0], t[2], v[2], clr, 1, STYLE_DOT);
+      Line(id + "xd", t[0], v[0], t[4], v[4], clr, 1, STYLE_DOT);
+   }
+
+   for(int k = first; k < 5; k++)
    {
       bool isHigh = (g_type[n - 5 + k] == 1);
       Text(id + "pt" + IntegerToString(k), t[k], v[k], letter[k], clr,
@@ -747,15 +829,22 @@ void DrawPattern(const string title, const bool bull, const int dMode,
    }
 
    // name and measured ratios, placed beyond D
-   double xa = MathAbs(v[1] - v[0]), ab = MathAbs(v[2] - v[1]);
+   double xa = four ? 0.0 : MathAbs(v[1] - v[0]), ab = MathAbs(v[2] - v[1]);
    double cd = MathAbs(v[3] - v[4]);
-   string dText = (dMode == D_OF_XA)
-                  ? StringFormat("AD/XA=%.3f", MathAbs(v[1] - v[4]) / xa)
-                  : (dMode == D_OF_XC)
-                  ? StringFormat("CD/XC=%.3f", cd / MathAbs(v[3] - v[0]))
-                  : StringFormat("CD/BC=%.3f", cd / MathAbs(v[3] - v[2]));
-   string info = StringFormat("%s  AB=%.3f BC=%.3f %s", title,
-                              ab / xa, MathAbs(v[3] - v[2]) / ab, dText);
+   string info;
+   if(four)
+      info = StringFormat("%s  BC=%.3f CD/AB=%.3f CD/BC=%.3f", title,
+                          MathAbs(v[3] - v[2]) / ab, cd / ab, cd / MathAbs(v[3] - v[2]));
+   else
+   {
+      string dText = (dMode == D_OF_XA)
+                     ? StringFormat("AD/XA=%.3f", MathAbs(v[1] - v[4]) / xa)
+                     : (dMode == D_OF_XC)
+                     ? StringFormat("CD/XC=%.3f", cd / MathAbs(v[3] - v[0]))
+                     : StringFormat("CD/BC=%.3f", cd / MathAbs(v[3] - v[2]));
+      info = StringFormat("%s  AB=%.3f BC=%.3f %s", title,
+                          ab / xa, MathAbs(v[3] - v[2]) / ab, dText);
+   }
    double off = MathAbs(v[3] - v[4]) * 0.08;
    Text(id + "name", t[4], bull ? v[4] - off : v[4] + off, info, clr,
         bull ? ANCHOR_UPPER : ANCHOR_LOWER);
