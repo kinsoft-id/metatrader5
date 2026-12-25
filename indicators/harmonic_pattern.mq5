@@ -1,10 +1,10 @@
 //+------------------------------------------------------------------+
 //|                                           harmonic_pattern.mq5   |
 //|  XABCD harmonic patterns: Gartley, Bat, Butterfly, Crab,         |
-//|  Deep Crab, Alternate Bat, Cypher, Shark, Stingray.              |
+//|  Deep Crab, Alternate Bat, Cypher, Shark, 5-0, Stingray.         |
 //|  Ratios: "Harmonic Pattern Trading: Ultimate Guide for 2025"     |
 //|  (TradingView, ProjectSyndicate).                                |
-//|  Deep Crab, Butterfly D, Alternate Bat and the CD/BC ranges      |
+//|  Deep Crab, Butterfly D, Alternate Bat, 5-0 and the CD/BC ranges |
 //|  follow harmonictrader.com (Scott Carney).                       |
 //|  Exceptions: Cypher measures D on the XC leg, not XA;            |
 //|  Shark D is 0.886-1.13 of XA (0X in the original O-X-A-B-C).     |
@@ -58,6 +58,7 @@ input bool   InpDeepCrab      = true;   // Deep Crab
 input bool   InpAltBat        = true;   // Alternate Bat
 input bool   InpCypher        = true;   // Cypher
 input bool   InpShark         = true;   // Shark
+input bool   InpFiveO         = true;   // 5-0
 input bool   InpStingray      = true;   // Stingray
 
 input group "Signal and levels"
@@ -92,6 +93,7 @@ input bool   InpPush          = false;  // Push notification (signal and PRZ)
 // Which leg the CD/D ratio is measured on
 #define D_OF_XA 0   // |A-D| / |XA|
 #define D_OF_XC 1   // |C-D| / |XC|
+#define D_OF_BC 2   // |C-D| / |BC|
 // How the C ratio is measured
 #define C_OF_AB 0   // |BC| / |AB|
 #define C_OF_XA 1   // |XC| / |XA|
@@ -106,6 +108,7 @@ struct Pattern
    int    dMode;
    double cdMin, cdMax;   // |CD| / |BC|, cdMax = 0: not checked
    bool   stingray;       // exact D range, SL beyond PRZ, TP on AD
+   bool   abcd;           // D zone spans from dMin to the AB=CD level
 };
 
 Pattern  g_pat[];
@@ -137,7 +140,7 @@ void AddPattern(const bool on, const string name,
                 const double cMin, const double cMax, const int cMode,
                 const double dMin, const double dMax, const int dMode,
                 const double cdMin = 0.0, const double cdMax = 0.0,
-                const bool stingray = false)
+                const bool stingray = false, const bool abcd = false)
 {
    if(!on)
       return;
@@ -149,6 +152,7 @@ void AddPattern(const bool on, const string name,
    g_pat[n].dMin  = dMin;   g_pat[n].dMax  = dMax;   g_pat[n].dMode = dMode;
    g_pat[n].cdMin = cdMin;  g_pat[n].cdMax = cdMax;
    g_pat[n].stingray = stingray;
+   g_pat[n].abcd = abcd;
 }
 
 //+------------------------------------------------------------------+
@@ -185,6 +189,10 @@ int OnInit()
       AddPattern(InpCypher, "Cypher",    0.382, 0.618, 1.272, 1.414, C_OF_AB, 0.786, 0.786, D_OF_XC);
       AddPattern(InpShark,  "Shark",     1.130, 1.618, 1.130, 1.618, C_OF_AB, 0.886, 1.130, D_OF_XA);
    }
+
+   // 5-0: B beyond X (the 1.13 minimum is assumed), D between 50% of BC and AB=CD
+   AddPattern(InpFiveO,     "5-0",       1.130, 1.618, 1.618, 2.240, C_OF_AB, 0.500, 0.500, D_OF_BC,
+              0.0, 0.0, false, true);
 
    // AB 0.382-0.618 and BC 0.382-0.886 cover both examples (0.52; 0.58 and 0.75)
    AddPattern(InpStingray,  "Stingray",  0.382, 0.618, 0.382, 0.886, C_OF_AB, 1.272, 1.414, D_OF_XA,
@@ -346,6 +354,22 @@ double RatioError(const double v, const double lo, const double hi)
 }
 
 //+------------------------------------------------------------------+
+//| D ratio range of pattern k. For AB=CD patterns it also reaches   |
+//| the AB=CD level.                                                 |
+//+------------------------------------------------------------------+
+void DRange(const int k, const double ab, const double bc,
+            double &lo, double &hi)
+{
+   lo = g_pat[k].dMin;
+   hi = g_pat[k].dMax;
+   if(g_pat[k].abcd && bc > 0)
+   {
+      lo = MathMin(lo, ab / bc);
+      hi = MathMax(hi, ab / bc);
+   }
+}
+
+//+------------------------------------------------------------------+
 //| Price range where D must fall for pattern k (incl. tolerance).   |
 //| x, a, c are mirrored by m so that XA always points up.           |
 //+------------------------------------------------------------------+
@@ -353,12 +377,15 @@ bool DZone(const int k, const double x, const double a, const double b,
            const double c, const double m, double &bottom, double &top)
 {
    double base = (g_pat[k].dMode == D_OF_XA) ? a : c;
-   double leg  = (g_pat[k].dMode == D_OF_XA) ? a - x : c - x;
+   double leg  = (g_pat[k].dMode == D_OF_XA) ? a - x :
+                 (g_pat[k].dMode == D_OF_XC) ? c - x : c - b;
    if(leg <= 0)
       return false;
    double tol   = g_pat[k].stingray ? 0.0 : InpTolerance;
-   double near_ = base - leg * g_pat[k].dMin * (1.0 - tol);
-   double far_  = base - leg * g_pat[k].dMax * (1.0 + tol);
+   double lo, hi;
+   DRange(k, a - b, c - b, lo, hi);
+   double near_ = base - leg * lo * (1.0 - tol);
+   double far_  = base - leg * hi * (1.0 + tol);
    if(g_pat[k].cdMax > 0)
    {
       near_ = MathMin(near_, c - (c - b) * g_pat[k].cdMin * (1.0 - InpTolerance));
@@ -582,8 +609,11 @@ void CheckPattern(const int i, const datetime &time[],
       if(e2 < 0) continue;
 
       if(g_pat[k].dMode == D_OF_XC && xc <= 0) continue;
-      double dr = (g_pat[k].dMode == D_OF_XA) ? (a - d) / xa : (c - d) / xc;
-      double e3 = RatioError(dr, g_pat[k].dMin, g_pat[k].dMax);
+      double dr = (g_pat[k].dMode == D_OF_XA) ? (a - d) / xa :
+                  (g_pat[k].dMode == D_OF_XC) ? cd / xc : cd / bc;
+      double lo, hi;
+      DRange(k, ab, bc, lo, hi);
+      double e3 = RatioError(dr, lo, hi);
       if(g_pat[k].stingray && (dr < g_pat[k].dMin || dr > g_pat[k].dMax))
          e3 = -1;
       if(e3 < 0) continue;
@@ -613,6 +643,11 @@ void CheckPattern(const int i, const datetime &time[],
    double slBase = sting ? A - (A - X) * g_pat[best].dMax
                          : (bull ? MathMin(X, D) : MathMax(X, D));
    double tpFrom = sting ? A : C;
+   // 5-0: D sits inside BC, so X is not its invalidation; use the zone edge
+   double bottom, top;
+   bool   hasZone = DZone(best, x, a, b, c, m, bottom, top);
+   if(g_pat[best].dMode == D_OF_BC && hasZone)
+      slBase = bull ? MathMin(bottom, D) : MathMax(top, D);
    double sl  = bull ? slBase - InpSlAtr * atr : slBase + InpSlAtr * atr;
    double tp1 = D + (tpFrom - D) * InpTp1;
    double tp2 = D + (tpFrom - D) * InpTp2;
@@ -628,8 +663,7 @@ void CheckPattern(const int i, const datetime &time[],
    string title = (bull ? "Bullish " : "Bearish ") + g_pat[best].name;
    DrawPattern(title, bull, g_pat[best].dMode, time, i, sl, tp1, tp2, tp3);
 
-   double bottom, top;
-   if(InpShowPrz && InpMaxPatterns > 0 && DZone(best, x, a, b, c, m, bottom, top))
+   if(InpShowPrz && InpMaxPatterns > 0 && hasZone)
       DrawBox(PFX + IntegerToString(g_drawn) + "_", time[g_bar[n - 2]], time[i],
               bottom, top, "PRZ", bull);
 
@@ -714,9 +748,12 @@ void DrawPattern(const string title, const bool bull, const int dMode,
 
    // name and measured ratios, placed beyond D
    double xa = MathAbs(v[1] - v[0]), ab = MathAbs(v[2] - v[1]);
+   double cd = MathAbs(v[3] - v[4]);
    string dText = (dMode == D_OF_XA)
                   ? StringFormat("AD/XA=%.3f", MathAbs(v[1] - v[4]) / xa)
-                  : StringFormat("CD/XC=%.3f", MathAbs(v[3] - v[4]) / MathAbs(v[3] - v[0]));
+                  : (dMode == D_OF_XC)
+                  ? StringFormat("CD/XC=%.3f", cd / MathAbs(v[3] - v[0]))
+                  : StringFormat("CD/BC=%.3f", cd / MathAbs(v[3] - v[2]));
    string info = StringFormat("%s  AB=%.3f BC=%.3f %s", title,
                               ab / xa, MathAbs(v[3] - v[2]) / ab, dText);
    double off = MathAbs(v[3] - v[4]) * 0.08;
