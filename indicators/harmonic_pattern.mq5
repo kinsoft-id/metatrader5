@@ -104,6 +104,7 @@ input int    InpPrzBars       = 20;     // Box extension past the last bar
 input bool   InpPrzFill       = false;  // Fill the box
 input color  InpPrzBullColor  = clrDodgerBlue;
 input color  InpPrzBearColor  = clrOrangeRed;
+input bool   InpPrzLevels     = true;   // Show estimated SL/TP (gray) on projections
 input bool   InpPrzAlert      = true;   // Alert when price first enters a PRZ
 
 input group "Display"
@@ -365,7 +366,7 @@ int OnCalculate(const int rates_total,
    }
 
    if(newBar)
-      UpdateProjection(time, high, low, rates_total);
+      UpdateProjection(time, high, low, close, rates_total);
    if(full)
    {
       PrintFormat("Harmonic: %d bars, %d pivots, %d patterns, %d without signal (R:R), %d PRZ, %d C-signals",
@@ -499,7 +500,8 @@ void DrawBox(const string id, const datetime t1, const datetime t2,
 //| Rebuild the boxes from the last four pivots, taken as X,A,B,C.   |
 //+------------------------------------------------------------------+
 void UpdateProjection(const datetime &time[], const double &high[],
-                      const double &low[], const int rates_total)
+                      const double &low[], const double &close[],
+                      const int rates_total)
 {
    ObjectsDeleteAll(0, PFX + "PRZ_");
    ArrayResize(g_zone, 0);
@@ -580,6 +582,36 @@ void UpdateProjection(const datetime &time[], const double &high[],
               time[g_bar[n - 3 + j]], g_price[n - 3 + j], clr, 1, STYLE_DOT);
       Line(id + "cd", time[cBar], g_price[n - 1], time[rates_total - 1] + PeriodSeconds(),
            bull ? top : bottom, clr, 1, STYLE_DOT);
+
+      if(!InpPrzLevels)
+         continue;
+
+      // estimates only: D is taken as the middle of the box
+      double estD   = (bottom + top) / 2.0;
+      double px     = g_price[n - 4 >= 0 ? n - 4 : n - 3];    // X
+      double pa     = g_price[n - 3];                          // A
+      double atr    = Atr(rates_total - 2, high, low, close);
+      double slBase = bull ? bottom : top;                     // far edge of the box
+      if(!g_pat[k].four && !g_pat[k].stingray && g_pat[k].dMode != D_OF_BC)
+         slBase = bull ? MathMin(px, bottom) : MathMax(px, top);
+      double tpFrom = (g_pat[k].dMode == D_OF_BC && g_pat[k].wMax == 0)
+                      ? g_price[n - 1] : pa;
+
+      double level[4];
+      level[0] = bull ? slBase - InpSlAtr * atr : slBase + InpSlAtr * atr;
+      level[1] = estD + (tpFrom - estD) * InpTp1;
+      level[2] = estD + (tpFrom - estD) * InpTp2;
+      level[3] = estD + (tpFrom - estD) * InpTp3;
+      string   tag[4] = {"SL", "TP1", "TP2", "TP3"};
+      datetime t1 = time[rates_total - 1];
+      datetime t2 = t1 + InpPrzBars * PeriodSeconds();
+      for(int j = 0; j < 4; j++)
+      {
+         Line(id + "lv" + IntegerToString(j), t1, level[j], t2, level[j], clrGray, 1, STYLE_DOT);
+         Text(id + "lt" + IntegerToString(j), t2, level[j],
+              "est " + tag[j] + " " + DoubleToString(level[j], _Digits) + " (" + g_pat[k].name + ")",
+              clrGray, ANCHOR_LEFT);
+      }
    }
    ChartRedraw();
 }
