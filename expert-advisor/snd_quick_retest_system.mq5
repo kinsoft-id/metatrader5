@@ -90,6 +90,7 @@ int g_emaFastHandle = INVALID_HANDLE;
 int g_emaSlowHandle = INVALID_HANDLE;
 int g_sma5Handle = INVALID_HANDLE;
 int g_sma3Handle = INVALID_HANDLE;
+int g_bbHandle = INVALID_HANDLE;
 // Di bagian atas (ubah variabel global menjadi tanpa nilai instan dahulu)
 string PREF;
 string ZONE_PREF;
@@ -276,9 +277,15 @@ int OnInit()
    }
    g_sma5Handle = iMA(_Symbol, PERIOD_CURRENT, 5, 0, MODE_SMA, PRICE_CLOSE);
    g_sma3Handle = iMA(_Symbol, PERIOD_CURRENT, 3, 0, MODE_SMA, PRICE_CLOSE);
+   g_bbHandle   = iBands(_Symbol, PERIOD_CURRENT, 20, 0, 2.0, PRICE_CLOSE);
    if(g_sma5Handle == INVALID_HANDLE || g_sma3Handle == INVALID_HANDLE)
    {
       Print("Gagal membuat handle SMA 3/5");
+      return INIT_FAILED;
+   }
+   if(g_bbHandle == INVALID_HANDLE)
+   {
+      Print("Gagal membuat handle Bollinger Bands");
       return INIT_FAILED;
    }
    g_cutPrevDiff = 0.0; // global bertahan saat ganti timeframe, jadi direset di sini
@@ -304,6 +311,7 @@ void OnDeinit(const int reason)
    if(g_emaSlowHandle != INVALID_HANDLE) IndicatorRelease(g_emaSlowHandle);
    if(g_sma5Handle != INVALID_HANDLE) IndicatorRelease(g_sma5Handle);
    if(g_sma3Handle != INVALID_HANDLE) IndicatorRelease(g_sma3Handle);
+   if(g_bbHandle != INVALID_HANDLE) IndicatorRelease(g_bbHandle);
    for(int i = 0; i < 4; i++)
       if(g_cutEmaHandle[i] != INVALID_HANDLE) IndicatorRelease(g_cutEmaHandle[i]);
    ObjectsDeleteAll(0, PREF); 
@@ -1801,7 +1809,7 @@ void ManageCutLossSma5()
 void ManageSma35Entry()
 {
    if(!IsSma35) return;
-   if(g_sma3Handle == INVALID_HANDLE || g_sma5Handle == INVALID_HANDLE) return;
+   if(g_sma3Handle == INVALID_HANDLE || g_sma5Handle == INVALID_HANDLE || g_bbHandle == INVALID_HANDLE) return;
 
    datetime bar0 = iTime(_Symbol, PERIOD_CURRENT, 0);
    if(bar0 > 0 && bar0 == g_lastSma35Bar) return;
@@ -1819,6 +1827,10 @@ void ManageSma35Entry()
    double hh = MathMax(iHigh(_Symbol, PERIOD_CURRENT, 1), iHigh(_Symbol, PERIOD_CURRENT, 2));
    double ll = MathMin(iLow(_Symbol, PERIOD_CURRENT, 1), iLow(_Symbol, PERIOD_CURRENT, 2));
    if(hh <= 0.0 || ll <= 0.0 || hh <= ll) return;
+
+   double bbUpper[1], bbLower[1];
+   if(CopyBuffer(g_bbHandle, 1, 0, 1, bbUpper) != 1 || bbUpper[0] <= 0.0) return;
+   if(CopyBuffer(g_bbHandle, 2, 0, 1, bbLower) != 1 || bbLower[0] <= 0.0) return;
 
    string emaReason = "";
    bool wantBuy  = EmaFilterAllowsEntry(true, emaReason);
@@ -1843,7 +1855,7 @@ void ManageSma35Entry()
 
    double entry = isBuy ? ask : bid;
    double sl    = isBuy ? ll : hh;
-   double tp    = isBuy ? hh : ll;
+   double tp    = isBuy ? bbUpper[0] : bbLower[0];
    sl = NormalizeDouble(sl, _Digits);
    tp = NormalizeDouble(tp, _Digits);
 
@@ -1875,7 +1887,7 @@ void ManageSma35Entry()
       g_lastSma35Bar = bar0;
       Print("SMA 3/5 ", (isBuy ? "Buy" : "Sell"),
             ": Lot=", lot, " SL=", sl, " TP=", tp,
-            " (HH/LL 2 candle) | sentuh SMA3=", DoubleToString(sma3[0], _Digits),
+            " (SL HH/LL, TP BB) | sentuh SMA3=", DoubleToString(sma3[0], _Digits),
             " SMA5=", DoubleToString(sma5[0], _Digits));
    }
    else
