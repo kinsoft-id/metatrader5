@@ -89,6 +89,7 @@ datetime g_blockShowUntil = 0;
 int g_emaFastHandle = INVALID_HANDLE;
 int g_emaSlowHandle = INVALID_HANDLE;
 int g_sma5Handle = INVALID_HANDLE;
+int g_sma3Handle = INVALID_HANDLE;
 // Di bagian atas (ubah variabel global menjadi tanpa nilai instan dahulu)
 string PREF;
 string ZONE_PREF;
@@ -100,6 +101,8 @@ bool IsAutoRBR = false;
 bool IsAutoDBD = false;
 bool IsAutoDBR = false;
 bool IsAutoRBD = false;
+bool IsSma35 = false;
+datetime g_lastSma35Bar = 0;
 datetime g_lastAutoZoneBar = 0;
 datetime g_lastAutoRevBar = 0;
 bool IsAutoLot = true;
@@ -127,6 +130,7 @@ int g_yAuto1 = 0;
 int g_yAuto2 = 0;
 int g_yReset = 0; 
 int g_yMode = 0;
+int g_ySma35 = 0;
 
 // --- Function Declarations ---
 void InitLayout();
@@ -208,6 +212,9 @@ void   ManageOppositeZoneCutProfit();
 void   ManageEmaCutProfit();
 void   ManageTpCutProfit();
 void   ManageCutLossSma5();
+void   ManageSma35Entry();
+void   ApplySma35UI();
+void   ActionToggleSma35();
 void   UpdateHardStopLabel();
 bool   IsTradingBlocked(string &reason, const int extraPositions = 0);
 void   ActionDrawLine();
@@ -268,9 +275,10 @@ int OnInit()
       }
    }
    g_sma5Handle = iMA(_Symbol, PERIOD_CURRENT, 5, 0, MODE_SMA, PRICE_CLOSE);
-   if(g_sma5Handle == INVALID_HANDLE)
+   g_sma3Handle = iMA(_Symbol, PERIOD_CURRENT, 3, 0, MODE_SMA, PRICE_CLOSE);
+   if(g_sma5Handle == INVALID_HANDLE || g_sma3Handle == INVALID_HANDLE)
    {
-      Print("Gagal membuat handle SMA 5");
+      Print("Gagal membuat handle SMA 3/5");
       return INIT_FAILED;
    }
    g_cutPrevDiff = 0.0; // global bertahan saat ganti timeframe, jadi direset di sini
@@ -295,6 +303,7 @@ void OnDeinit(const int reason)
    if(g_emaFastHandle != INVALID_HANDLE) IndicatorRelease(g_emaFastHandle);
    if(g_emaSlowHandle != INVALID_HANDLE) IndicatorRelease(g_emaSlowHandle);
    if(g_sma5Handle != INVALID_HANDLE) IndicatorRelease(g_sma5Handle);
+   if(g_sma3Handle != INVALID_HANDLE) IndicatorRelease(g_sma3Handle);
    for(int i = 0; i < 4; i++)
       if(g_cutEmaHandle[i] != INVALID_HANDLE) IndicatorRelease(g_cutEmaHandle[i]);
    ObjectsDeleteAll(0, PREF); 
@@ -309,6 +318,7 @@ void OnTick() {
    ManageEmaCutProfit();
    ManageTpCutProfit();
    CheckLossCooldown();
+   ManageSma35Entry();
    UpdateLiveClock();
    ApplyQuoteVisibility();
 
@@ -540,6 +550,29 @@ void ActionToggleAuto(const int which)
    ApplyAllAutoUI();
    Print("Auto Limit ", name, ": ", on ? "ON" : "OFF");
 }
+void ApplySma35UI()
+{
+   if(ObjectFind(0, PREF+"BtnSma35") < 0) return;
+   if(IsSma35)
+   {
+      ObjectSetString(0, PREF+"BtnSma35", OBJPROP_TEXT, "SMA 3/5: ON [5]");
+      ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_BGCOLOR, clrGreen);
+      ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_COLOR, clrWhite);
+   }
+   else
+   {
+      ObjectSetString(0, PREF+"BtnSma35", OBJPROP_TEXT, "SMA 3/5: OFF [5]");
+      ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_BGCOLOR, clrGray);
+      ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_COLOR, clrBlack);
+   }
+}
+void ActionToggleSma35()
+{
+   IsSma35 = !IsSma35;
+   if(!IsSma35) g_lastSma35Bar = 0;
+   ApplySma35UI();
+   Print("SMA 3/5 entry: ", IsSma35 ? "ON" : "OFF");
+}
 void ActionToggleDashboard()
 {
    IsDashboardVisible = !IsDashboardVisible;
@@ -613,6 +646,7 @@ void HandleHotkey(const long key)
    else if(key == 50) ActionToggleAuto(2);   // 2 DBD
    else if(key == 51) ActionToggleAuto(3);   // 3 DBR
    else if(key == 52) ActionToggleAuto(4);   // 4 RBD
+   else if(key == 53) ActionToggleSma35();   // 5 SMA 3/5
    else if(key == 72) ActionToggleDashboard(); // H
    else if(key == 85) ActionToggleQuote();   // U
    else if(key == 82) ActionReset();         // R
@@ -684,6 +718,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       else if(sparam == PREF+"BtnAutoDBD") { ActionToggleAuto(2); ObjectSetInteger(0, PREF+"BtnAutoDBD", OBJPROP_STATE, false); }
       else if(sparam == PREF+"BtnAutoDBR") { ActionToggleAuto(3); ObjectSetInteger(0, PREF+"BtnAutoDBR", OBJPROP_STATE, false); }
       else if(sparam == PREF+"BtnAutoRBD") { ActionToggleAuto(4); ObjectSetInteger(0, PREF+"BtnAutoRBD", OBJPROP_STATE, false); }
+      else if(sparam == PREF+"BtnSma35") { ActionToggleSma35(); ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_STATE, false); }
       else if(sparam == PREF+"Reset") { ActionReset(); ObjectSetInteger(0, PREF+"Reset", OBJPROP_STATE, false); }
       // --- DETEKSI KLIK TOMBOL BULAT S&D ---
       else if(StringFind(sparam, ZONE_PREF + "BTN_") == 0) {
@@ -1763,6 +1798,90 @@ void ManageCutLossSma5()
    }
 }
 
+void ManageSma35Entry()
+{
+   if(!IsSma35) return;
+   if(g_sma3Handle == INVALID_HANDLE || g_sma5Handle == INVALID_HANDLE) return;
+
+   datetime bar0 = iTime(_Symbol, PERIOD_CURRENT, 0);
+   if(bar0 > 0 && bar0 == g_lastSma35Bar) return;
+
+   double sma3[1], sma5[1];
+   if(CopyBuffer(g_sma3Handle, 0, 0, 1, sma3) != 1 || sma3[0] <= 0.0) return;
+   if(CopyBuffer(g_sma5Handle, 0, 0, 1, sma5) != 1 || sma5[0] <= 0.0) return;
+
+   double hi = iHigh(_Symbol, PERIOD_CURRENT, 0);
+   double lo = iLow(_Symbol, PERIOD_CURRENT, 0);
+   bool touch3 = (lo <= sma3[0] && hi >= sma3[0]);
+   bool touch5 = (lo <= sma5[0] && hi >= sma5[0]);
+   if(!touch3 || !touch5) return;
+
+   double hh = MathMax(iHigh(_Symbol, PERIOD_CURRENT, 1), iHigh(_Symbol, PERIOD_CURRENT, 2));
+   double ll = MathMin(iLow(_Symbol, PERIOD_CURRENT, 1), iLow(_Symbol, PERIOD_CURRENT, 2));
+   if(hh <= 0.0 || ll <= 0.0 || hh <= ll) return;
+
+   string emaReason = "";
+   bool wantBuy  = EmaFilterAllowsEntry(true, emaReason);
+   bool wantSell = EmaFilterAllowsEntry(false, emaReason);
+   if(InpEmaFilterMode != EMAFILTER_ON)
+   {
+      wantBuy  = (sma3[0] >= sma5[0]);
+      wantSell = !wantBuy;
+   }
+   if(!wantBuy && !wantSell) return;
+
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double minDist = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+   double freeze  = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL) * _Point;
+   if(freeze > minDist) minDist = freeze;
+   if(minDist < _Point) minDist = _Point;
+
+   bool isBuy = wantBuy && !wantSell;
+   if(wantBuy && wantSell)
+      isBuy = (sma3[0] >= sma5[0]);
+
+   double entry = isBuy ? ask : bid;
+   double sl    = isBuy ? ll : hh;
+   double tp    = isBuy ? hh : ll;
+   sl = NormalizeDouble(sl, _Digits);
+   tp = NormalizeDouble(tp, _Digits);
+
+   if(isBuy)
+   {
+      if(sl >= entry || tp <= entry) return;
+      if((entry - sl) < minDist || (tp - entry) < minDist) return;
+   }
+   else
+   {
+      if(sl <= entry || tp >= entry || tp <= 0.0) return;
+      if((sl - entry) < minDist || (entry - tp) < minDist) return;
+   }
+
+   string blockReason = "";
+   if(IsTradingBlocked(blockReason, 1)) return;
+   if(isBuy && !EmaFilterAllowsEntry(true, blockReason)) return;
+   if(!isBuy && !EmaFilterAllowsEntry(false, blockReason)) return;
+
+   ENUM_ORDER_TYPE ot = isBuy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   double lot = GetResolvedLot(ot, entry, sl);
+   if(lot <= 0.0) return;
+
+   bool ok = isBuy
+      ? trade.Buy(lot, _Symbol, 0, sl, tp, "SMA35 Buy")
+      : trade.Sell(lot, _Symbol, 0, sl, tp, "SMA35 Sell");
+   if(ok)
+   {
+      g_lastSma35Bar = bar0;
+      Print("SMA 3/5 ", (isBuy ? "Buy" : "Sell"),
+            ": Lot=", lot, " SL=", sl, " TP=", tp,
+            " (HH/LL 2 candle) | sentuh SMA3=", DoubleToString(sma3[0], _Digits),
+            " SMA5=", DoubleToString(sma5[0], _Digits));
+   }
+   else
+      Print("SMA 3/5 ", (isBuy ? "Buy" : "Sell"), " gagal: ", trade.ResultRetcodeDescription());
+}
+
 void ManagePendingOrders()
 {
    int expireSec = InpPendingExpireMinutes * 60;
@@ -2226,7 +2345,8 @@ void InitLayout()
    g_yNow    = g_yCloseO + g_btnH + 3;
    g_yAuto1  = g_yNow + g_btnH + 3;
    g_yAuto2  = g_yAuto1 + g_btnH + 3;
-   g_yReset  = g_yAuto2 + g_btnH + 3;
+   g_ySma35  = g_yAuto2 + g_btnH + 3;
+   g_yReset  = g_ySma35 + g_btnH + 3;
    PANEL_H   = (g_yReset - UI_Y) + g_btnH + 8;
 }
 
@@ -2273,8 +2393,10 @@ void CreateDashboard() {
    CreateButton("BtnAutoDBD", 270, g_yAuto1, 230, g_btnH, "DBD: OFF [2]", clrGray, clrBlack);
    CreateButton("BtnAutoDBR", 20, g_yAuto2, 230, g_btnH, "DBR: OFF [3]", clrGray, clrBlack);
    CreateButton("BtnAutoRBD", 270, g_yAuto2, 230, g_btnH, "RBD: OFF [4]", clrGray, clrBlack);
+   CreateButton("BtnSma35", 20, g_ySma35, PANEL_W-40, g_btnH, "SMA 3/5: OFF [5]", clrGray, clrBlack);
    CreateButton("Reset", 20, g_yReset, PANEL_W-40, g_btnH, "Reset [R]", clrGray, clrBlack);
    ApplyAllAutoUI();
+   ApplySma35UI();
    ObjectSetInteger(0, PREF+"BtnLotMode", OBJPROP_ZORDER, 10);
 
    // Tambahkan ini di setiap fungsi pembuatan tombol/label dashboard Anda
@@ -2290,6 +2412,7 @@ void CreateDashboard() {
    ObjectSetInteger(0, PREF+"BtnAutoDBD", OBJPROP_ZORDER, 10);
    ObjectSetInteger(0, PREF+"BtnAutoDBR", OBJPROP_ZORDER, 10);
    ObjectSetInteger(0, PREF+"BtnAutoRBD", OBJPROP_ZORDER, 10);
+   ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_ZORDER, 10);
    ObjectSetInteger(0, PREF+"Reset", OBJPROP_ZORDER, 10);
 
 
@@ -2365,6 +2488,7 @@ int GetInitialY(string name) {
    if(name == PREF+"BuyNow" || name == PREF+"SellNow") return g_yNow;
    if(name == PREF+"BtnAutoRBR" || name == PREF+"BtnAutoDBD") return g_yAuto1;
    if(name == PREF+"BtnAutoDBR" || name == PREF+"BtnAutoRBD") return g_yAuto2;
+   if(name == PREF+"BtnSma35") return g_ySma35;
    if(name == PREF+"Reset") return g_yReset;
    return UI_Y;
 }
