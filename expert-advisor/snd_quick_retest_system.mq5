@@ -1975,10 +1975,6 @@ void ManageSma35Entry()
    bool touch5 = (lo <= sma5[0] && hi >= sma5[0]);
    if(!touch3 || !touch5) return;
 
-   double hh = MathMax(iHigh(_Symbol, PERIOD_CURRENT, 1), iHigh(_Symbol, PERIOD_CURRENT, 2));
-   double ll = MathMin(iLow(_Symbol, PERIOD_CURRENT, 1), iLow(_Symbol, PERIOD_CURRENT, 2));
-   if(hh <= 0.0 || ll <= 0.0 || hh <= ll) return;
-
    double bbUpper[1], bbLower[1];
    if(CopyBuffer(g_bbHandle, 1, 0, 1, bbUpper) != 1 || bbUpper[0] <= 0.0) return;
    if(CopyBuffer(g_bbHandle, 2, 0, 1, bbLower) != 1 || bbLower[0] <= 0.0) return;
@@ -2005,7 +2001,7 @@ void ManageSma35Entry()
       isBuy = (sma3[0] >= sma5[0]);
 
    double entry = isBuy ? ask : bid;
-   double sl    = isBuy ? ll : hh;
+   double sl    = isBuy ? bbLower[0] : bbUpper[0];
    double tp    = isBuy ? bbUpper[0] : bbLower[0];
    sl = NormalizeDouble(sl, _Digits);
    tp = NormalizeDouble(tp, _Digits);
@@ -2038,7 +2034,7 @@ void ManageSma35Entry()
       g_lastSma35Bar = bar0;
       Print("SMA 3/5 ", (isBuy ? "Buy" : "Sell"),
             ": Lot=", lot, " SL=", sl, " TP=", tp,
-            " (SL HH/LL, TP BB) | sentuh SMA3=", DoubleToString(sma3[0], _Digits),
+            " (SL/TP BB) | sentuh SMA3=", DoubleToString(sma3[0], _Digits),
             " SMA5=", DoubleToString(sma5[0], _Digits));
    }
    else
