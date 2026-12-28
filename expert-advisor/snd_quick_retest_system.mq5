@@ -21,8 +21,8 @@ enum ENUM_EMA_FILTER_MODE
    EMAFILTER_AUTO = 2  // Auto Limit Saja
 };
 const ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter EMA cepat vs lambat
-input int  InpEmaFast = 3;        // EMA cepat
-input int  InpEmaSlow = 5;       // EMA lambat
+input int  InpEmaFast = 5;        // EMA cepat
+input int  InpEmaSlow = 20;       // EMA lambat
 
 enum ENUM_LOT_MODE
 {
@@ -98,7 +98,6 @@ datetime g_blockShowUntil = 0;
 int g_emaFastHandle = INVALID_HANDLE;
 int g_emaSlowHandle = INVALID_HANDLE;
 int g_sma5Handle = INVALID_HANDLE;
-int g_sma3Handle = INVALID_HANDLE;
 int g_bbHandle = INVALID_HANDLE;
 // Di bagian atas (ubah variabel global menjadi tanpa nilai instan dahulu)
 string PREF;
@@ -309,11 +308,10 @@ int OnInit()
       }
    }
    g_sma5Handle = iMA(_Symbol, PERIOD_CURRENT, 5, 0, MODE_SMA, PRICE_CLOSE);
-   g_sma3Handle = iMA(_Symbol, PERIOD_CURRENT, 3, 0, MODE_SMA, PRICE_CLOSE);
    g_bbHandle   = iBands(_Symbol, PERIOD_CURRENT, 20, 0, 2.0, PRICE_CLOSE);
-   if(g_sma5Handle == INVALID_HANDLE || g_sma3Handle == INVALID_HANDLE)
+   if(g_sma5Handle == INVALID_HANDLE)
    {
-      Print("Gagal membuat handle SMA 3/5");
+      Print("Gagal membuat handle SMA 5");
       return INIT_FAILED;
    }
    if(g_bbHandle == INVALID_HANDLE)
@@ -343,7 +341,6 @@ void OnDeinit(const int reason)
    if(g_emaFastHandle != INVALID_HANDLE) IndicatorRelease(g_emaFastHandle);
    if(g_emaSlowHandle != INVALID_HANDLE) IndicatorRelease(g_emaSlowHandle);
    if(g_sma5Handle != INVALID_HANDLE) IndicatorRelease(g_sma5Handle);
-   if(g_sma3Handle != INVALID_HANDLE) IndicatorRelease(g_sma3Handle);
    if(g_bbHandle != INVALID_HANDLE) IndicatorRelease(g_bbHandle);
    for(int i = 0; i < 4; i++)
       if(g_cutEmaHandle[i] != INVALID_HANDLE) IndicatorRelease(g_cutEmaHandle[i]);
@@ -622,13 +619,13 @@ void ApplySma35UI()
    if(ObjectFind(0, PREF+"BtnSma35") < 0) return;
    if(IsSma35)
    {
-      ObjectSetString(0, PREF+"BtnSma35", OBJPROP_TEXT, "SMA 3/5: ON [5]");
+      ObjectSetString(0, PREF+"BtnSma35", OBJPROP_TEXT, "SMA 5: ON [5]");
       ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_BGCOLOR, clrGreen);
       ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_COLOR, clrWhite);
    }
    else
    {
-      ObjectSetString(0, PREF+"BtnSma35", OBJPROP_TEXT, "SMA 3/5: OFF [5]");
+      ObjectSetString(0, PREF+"BtnSma35", OBJPROP_TEXT, "SMA 5: OFF [5]");
       ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_BGCOLOR, clrGray);
       ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_COLOR, clrBlack);
    }
@@ -638,7 +635,7 @@ void ActionToggleSma35()
    IsSma35 = !IsSma35;
    if(!IsSma35) g_lastSma35Bar = 0;
    ApplySma35UI();
-   Print("SMA 3/5 entry: ", IsSma35 ? "ON" : "OFF");
+   Print("SMA 5 entry: ", IsSma35 ? "ON" : "OFF");
 }
 void ApplyBbBandUI()
 {
@@ -768,7 +765,7 @@ void HandleHotkey(const long key)
    else if(key == 50) ActionToggleAuto(2);   // 2 DBD
    else if(key == 51) ActionToggleAuto(3);   // 3 DBR
    else if(key == 52) ActionToggleAuto(4);   // 4 RBD
-   else if(key == 53) ActionToggleSma35();   // 5 SMA 3/5
+   else if(key == 53) ActionToggleSma35();   // 5 SMA 5
    else if(key == 54) ActionToggleBbBuy();   // 6 BB Buy
    else if(key == 55) ActionToggleBbSell();  // 7 BB Sell
    else if(key == 56) ActionToggleBbLoBuy(); // 8 BB Lo Buy
@@ -1960,25 +1957,23 @@ void ManageCutLossSma5()
 void ManageSma35Entry()
 {
    if(!IsSma35) return;
-   if(g_sma3Handle == INVALID_HANDLE || g_sma5Handle == INVALID_HANDLE || g_bbHandle == INVALID_HANDLE) return;
+   if(g_sma5Handle == INVALID_HANDLE || g_bbHandle == INVALID_HANDLE) return;
 
    datetime bar0 = iTime(_Symbol, PERIOD_CURRENT, 0);
    if(bar0 > 0 && bar0 == g_lastSma35Bar) return;
 
-   double sma3[1], sma5[1];
-   if(CopyBuffer(g_sma3Handle, 0, 0, 1, sma3) != 1 || sma3[0] <= 0.0) return;
-   if(CopyBuffer(g_sma5Handle, 0, 0, 1, sma5) != 1 || sma5[0] <= 0.0) return;
+   double sma5[2];
+   if(CopyBuffer(g_sma5Handle, 0, 0, 2, sma5) < 2 || sma5[0] <= 0.0) return;
 
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double mkt = (ask + bid) * 0.5;
-   double loMA = MathMin(sma3[0], sma5[0]);
-   double hiMA = MathMax(sma3[0], sma5[0]);
    double pad = GetSpreadPrice() * 3.0;
    if(pad < 10.0 * _Point) pad = 10.0 * _Point;
-   if(mkt < loMA - pad || mkt > hiMA + pad) return;
+   if(MathAbs(mkt - sma5[0]) > pad) return;
 
-   double bbUpper[1], bbLower[1];
+   double bbMid[1], bbUpper[1], bbLower[1];
+   if(CopyBuffer(g_bbHandle, 0, 0, 1, bbMid) != 1 || bbMid[0] <= 0.0) return;
    if(CopyBuffer(g_bbHandle, 1, 0, 1, bbUpper) != 1 || bbUpper[0] <= 0.0) return;
    if(CopyBuffer(g_bbHandle, 2, 0, 1, bbLower) != 1 || bbLower[0] <= 0.0) return;
 
@@ -1987,7 +1982,7 @@ void ManageSma35Entry()
    bool wantSell = EmaFilterAllowsEntry(false, emaReason);
    if(InpEmaFilterMode != EMAFILTER_ON)
    {
-      wantBuy  = (sma3[0] >= sma5[0]);
+      wantBuy  = (sma5[0] >= sma5[1]);
       wantSell = !wantBuy;
    }
    if(!wantBuy && !wantSell) return;
@@ -1999,10 +1994,10 @@ void ManageSma35Entry()
 
    bool isBuy = wantBuy && !wantSell;
    if(wantBuy && wantSell)
-      isBuy = (sma3[0] >= sma5[0]);
+      isBuy = (sma5[0] >= sma5[1]);
 
    double entry = isBuy ? ask : bid;
-   double sl    = isBuy ? bbLower[0] : bbUpper[0];
+   double sl    = bbMid[0];
    double tp    = isBuy ? bbUpper[0] : bbLower[0];
    sl = NormalizeDouble(sl, _Digits);
    tp = NormalizeDouble(tp, _Digits);
@@ -2028,18 +2023,17 @@ void ManageSma35Entry()
    if(lot <= 0.0) return;
 
    bool ok = isBuy
-      ? trade.Buy(lot, _Symbol, 0, sl, tp, "SMA35 Buy")
-      : trade.Sell(lot, _Symbol, 0, sl, tp, "SMA35 Sell");
+      ? trade.Buy(lot, _Symbol, 0, sl, tp, "SMA5 Buy")
+      : trade.Sell(lot, _Symbol, 0, sl, tp, "SMA5 Sell");
    if(ok)
    {
       g_lastSma35Bar = bar0;
-      Print("SMA 3/5 ", (isBuy ? "Buy" : "Sell"),
+      Print("SMA 5 ", (isBuy ? "Buy" : "Sell"),
             ": Lot=", lot, " SL=", sl, " TP=", tp,
-            " (SL/TP BB) | sentuh SMA3=", DoubleToString(sma3[0], _Digits),
-            " SMA5=", DoubleToString(sma5[0], _Digits));
+            " | sentuh SMA5=", DoubleToString(sma5[0], _Digits));
    }
    else
-      Print("SMA 3/5 ", (isBuy ? "Buy" : "Sell"), " gagal: ", trade.ResultRetcodeDescription());
+      Print("SMA 5 ", (isBuy ? "Buy" : "Sell"), " gagal: ", trade.ResultRetcodeDescription());
 }
 
 string BbComment(const bool isBuy) { return isBuy ? "BB Buy" : "BB Sell"; }
@@ -2788,7 +2782,7 @@ void CreateDashboard() {
    CreateButton("BtnAutoDBD", 270, g_yAuto1, 230, g_btnH, "DBD: OFF [2]", clrGray, clrBlack);
    CreateButton("BtnAutoDBR", 20, g_yAuto2, 230, g_btnH, "DBR: OFF [3]", clrGray, clrBlack);
    CreateButton("BtnAutoRBD", 270, g_yAuto2, 230, g_btnH, "RBD: OFF [4]", clrGray, clrBlack);
-   CreateButton("BtnSma35", 20, g_ySma35, PANEL_W-40, g_btnH, "SMA 3/5: OFF [5]", clrGray, clrBlack);
+   CreateButton("BtnSma35", 20, g_ySma35, PANEL_W-40, g_btnH, "SMA 5: OFF [5]", clrGray, clrBlack);
    CreateButton("BtnBbBuy", 20, g_yBb, 230, g_btnH, "BB Buy: OFF [6]", clrGray, clrBlack);
    CreateButton("BtnBbSell", 270, g_yBb, 230, g_btnH, "BB Sell: OFF [7]", clrGray, clrBlack);
    CreateButton("BtnBbLoBuy", 20, g_yBbOuter, 230, g_btnH, "BB Lo Buy: OFF [8]", clrGray, clrBlack);

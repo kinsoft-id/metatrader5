@@ -59,8 +59,8 @@
 #property indicator_type11  DRAW_NONE
 
 input group "Pivot"
-input int    InpLeft          = 8;      // Pivot: bars on the left
-input int    InpRight         = 4;      // Pivot: bars on the right (confirmation delay)
+input int    InpLeft          = 5;      // Pivot: bars on the left
+input int    InpRight         = 3;      // Pivot: bars on the right (confirmation delay)
 input int    InpMaxBars       = 3000;   // Max bars to analyze
 
 input group "Ratio"
@@ -767,7 +767,7 @@ void CheckPattern(const int i, const datetime &time[],
    double tp3 = D + (tpFrom - D) * InpTp3;
 
    // the signal is late by InpRight bars: when too little is left the
-   // pattern is still drawn, but without arrow, buffers, SL/TP and alert
+   // pattern is still drawn (gray SL/TP), but without arrow, buffers and alert
    double risk   = (close[i] - sl) * m;
    double reward = (tp1 - close[i]) * m;
    bool   signal = (InpMinRR <= 0 || (risk > 0 && reward >= InpMinRR * risk));
@@ -786,7 +786,7 @@ void CheckPattern(const int i, const datetime &time[],
 
    string title = (bull ? "Bullish " : "Bearish ") + g_pat[best].name;
    DrawPattern(title, bull, g_pat[best].dMode, only4, g_pat[best].wMax > 0, time, i, sl, tp1, tp2, tp3,
-               signal);
+               signal, risk > 0 ? MathMax(0.0, reward / risk) : 0.0);
 
    if(InpShowPrz && InpMaxPatterns > 0 && hasZone)
       DrawBox(PFX + IntegerToString(g_drawn) + "_", time[g_bar[n - 2]], time[i],
@@ -917,7 +917,8 @@ void Text(const string name, const datetime t, const double price,
 void DrawPattern(const string title, const bool bull, const int dMode,
                  const bool four, const bool drives, const datetime &time[],
                  const int i, const double sl, const double tp1,
-                 const double tp2, const double tp3, const bool signal)
+                 const double tp2, const double tp3, const bool signal,
+                 const double rr)
 {
    g_drawn++;
    if(g_drawn > InpMaxPatterns)
@@ -984,11 +985,13 @@ void DrawPattern(const string title, const bool bull, const int dMode,
       info = StringFormat("%s  AB=%.3f BC=%.3f %s", title,
                           ab / xa, MathAbs(v[3] - v[2]) / ab, dText);
    }
+   if(!signal)
+      info += StringFormat("  [no signal R:R %.1f]", rr);
    double off = MathAbs(v[3] - v[4]) * 0.08;
    Text(id + "name", t[4], bull ? v[4] - off : v[4] + off, info, clr,
         bull ? ANCHOR_UPPER : ANCHOR_LOWER);
 
-   if(!InpShowLevels || !signal)
+   if(!InpShowLevels)
       return;
 
    datetime t1 = time[i];
@@ -998,7 +1001,8 @@ void DrawPattern(const string title, const bool bull, const int dMode,
    string   tag[4] = {"SL", "TP1", "TP2", "TP3"};
    for(int k = 0; k < 4; k++)
    {
-      color lc = (k == 0) ? clrRed : clrLimeGreen;
+      // gray: the pattern failed the reward:risk filter
+      color lc = !signal ? clrGray : (k == 0) ? clrRed : clrLimeGreen;
       Line(id + "lv" + IntegerToString(k), t1, level[k], t2, level[k], lc, 1, STYLE_DASH);
       Text(id + "lt" + IntegerToString(k), t2, level[k],
            tag[k] + " " + DoubleToString(level[k], _Digits), lc, ANCHOR_LEFT);
