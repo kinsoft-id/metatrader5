@@ -1969,11 +1969,14 @@ void ManageSma35Entry()
    if(CopyBuffer(g_sma3Handle, 0, 0, 1, sma3) != 1 || sma3[0] <= 0.0) return;
    if(CopyBuffer(g_sma5Handle, 0, 0, 1, sma5) != 1 || sma5[0] <= 0.0) return;
 
-   double hi = iHigh(_Symbol, PERIOD_CURRENT, 0);
-   double lo = iLow(_Symbol, PERIOD_CURRENT, 0);
-   bool touch3 = (lo <= sma3[0] && hi >= sma3[0]);
-   bool touch5 = (lo <= sma5[0] && hi >= sma5[0]);
-   if(!touch3 || !touch5) return;
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double mkt = (ask + bid) * 0.5;
+   double loMA = MathMin(sma3[0], sma5[0]);
+   double hiMA = MathMax(sma3[0], sma5[0]);
+   double pad = GetSpreadPrice() * 3.0;
+   if(pad < 10.0 * _Point) pad = 10.0 * _Point;
+   if(mkt < loMA - pad || mkt > hiMA + pad) return;
 
    double bbUpper[1], bbLower[1];
    if(CopyBuffer(g_bbHandle, 1, 0, 1, bbUpper) != 1 || bbUpper[0] <= 0.0) return;
@@ -1989,8 +1992,6 @@ void ManageSma35Entry()
    }
    if(!wantBuy && !wantSell) return;
 
-   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double minDist = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
    double freeze  = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL) * _Point;
    if(freeze > minDist) minDist = freeze;
