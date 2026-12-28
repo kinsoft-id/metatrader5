@@ -1972,10 +1972,8 @@ void ManageSma35Entry()
    if(pad < 10.0 * _Point) pad = 10.0 * _Point;
    if(MathAbs(mkt - sma5[0]) > pad) return;
 
-   double bbMid[1], bbUpper[1], bbLower[1];
+   double bbMid[1];
    if(CopyBuffer(g_bbHandle, 0, 0, 1, bbMid) != 1 || bbMid[0] <= 0.0) return;
-   if(CopyBuffer(g_bbHandle, 1, 0, 1, bbUpper) != 1 || bbUpper[0] <= 0.0) return;
-   if(CopyBuffer(g_bbHandle, 2, 0, 1, bbLower) != 1 || bbLower[0] <= 0.0) return;
 
    string emaReason = "";
    bool wantBuy  = EmaFilterAllowsEntry(true, emaReason);
@@ -1998,7 +1996,7 @@ void ManageSma35Entry()
 
    double entry = isBuy ? ask : bid;
    double sl    = bbMid[0];
-   double tp    = isBuy ? bbUpper[0] : bbLower[0];
+   double tp    = 2.0 * entry - sl;
    sl = NormalizeDouble(sl, _Digits);
    tp = NormalizeDouble(tp, _Digits);
 
