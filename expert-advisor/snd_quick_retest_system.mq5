@@ -73,11 +73,20 @@ enum ENUM_CUT_MODE
    CUT_TP3
 };
 
+enum ENUM_CUTLOSS_MODE
+{
+   CUTLOSS_OFF = 0,
+   CUTLOSS_SMA5,    // body break SMA 5
+   CUTLOSS_BBMID,   // body break middle BB
+   CUTLOSS_BBOUTER  // sell: body break upper BB, buy: body break lower BB
+};
+
 #define BLOCK_WARNING "INI ANGKA CUKUP DAN BATASAN SAYA!"
 
 CTrade trade;
 ENUM_TP_MODE  g_tpMode = TPMODE_TP2;
 ENUM_CUT_MODE g_cutMode = CUT_OFF;
+ENUM_CUTLOSS_MODE g_cutLossMode = CUTLOSS_SMA5;
 const int g_cutPeriods[4] = {20, 50, 100, 200};
 int      g_cutEmaHandle[4] = {INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE};
 double   g_cutPrevDiff = 0.0;
@@ -105,6 +114,8 @@ bool IsAutoRBD = false;
 bool IsSma35 = false;
 bool IsBbBuy = false;
 bool IsBbSell = false;
+bool IsBbLoBuy = false;
+bool IsBbHiSell = false;
 datetime g_lastSma35Bar = 0;
 datetime g_lastAutoZoneBar = 0;
 datetime g_lastAutoRevBar = 0;
@@ -133,8 +144,10 @@ int g_yAuto1 = 0;
 int g_yAuto2 = 0;
 int g_yReset = 0; 
 int g_yMode = 0;
+int g_yCutLoss = 0;
 int g_ySma35 = 0;
 int g_yBb = 0;
+int g_yBbOuter = 0;
 
 // --- Function Declarations ---
 void InitLayout();
@@ -216,16 +229,25 @@ void   ManageOppositeZoneCutProfit();
 void   ManageEmaCutProfit();
 void   ManageTpCutProfit();
 void   ManageCutLossSma5();
+void   ApplyCutLossUI();
+void   ActionToggleCutLoss();
+void   CloseOnBodyBreak(const double level, const bool buyBreakDown, const bool sellBreakUp, const string label);
 void   ManageSma35Entry();
 void   ApplySma35UI();
 void   ActionToggleSma35();
 void   ApplyBbBandUI();
 void   ActionToggleBbBuy();
 void   ActionToggleBbSell();
+void   ActionToggleBbLoBuy();
+void   ActionToggleBbHiSell();
 void   DeleteBbPendings(const bool isBuy);
+void   DeleteBbPendingsTag(const string tag);
 ulong  FindBbPending(const bool isBuy);
+ulong  FindBbPendingTag(const string tag);
 bool   HasBbPosition(const bool isBuy);
+bool   HasBbPositionTag(const string tag, const bool isBuy);
 void   ManageBbBandOrders();
+void   ManageOneBbOuter(const bool isBuy);
 void   UpdateHardStopLabel();
 bool   IsTradingBlocked(string &reason, const int extraPositions = 0);
 void   ActionDrawLine();
@@ -260,6 +282,7 @@ int OnInit()
 
    IsAutoLot = (InpLotMode == LOT_AUTO_RISK);
    g_lastRiskPct = (InpRiskPerSetup > 0.0) ? InpRiskPerSetup : 0.12;
+   g_cutLossMode = InpCutLossSma5 ? CUTLOSS_SMA5 : CUTLOSS_OFF;
    EnsureDayState();
    
    // Mengatur agar setiap kali EA ini mengirim order, Magic Number langsung terpasang otomatis
@@ -482,6 +505,31 @@ void ActionToggleCutProfit()
    if(g_cutMode == CUT_SND && !IsSDScanning)
       Print("Cut Profit S&D butuh S&D [A] aktif.");
 }
+void ApplyCutLossUI()
+{
+   if(ObjectFind(0, PREF+"BtnCutLoss") < 0) return;
+   string text = "CutLoss: OFF [L]";
+   color bg = clrGray;
+   switch(g_cutLossMode)
+   {
+      case CUTLOSS_SMA5:    text = "CutLoss: SMA 5 [L]";     bg = clrFireBrick; break;
+      case CUTLOSS_BBMID:   text = "CutLoss: BB Mid [L]";    bg = clrMaroon; break;
+      case CUTLOSS_BBOUTER: text = "CutLoss: BB Outer [L]";  bg = clrDarkRed; break;
+      default: break;
+   }
+   ObjectSetString(0, PREF+"BtnCutLoss", OBJPROP_TEXT, text);
+   ObjectSetInteger(0, PREF+"BtnCutLoss", OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, PREF+"BtnCutLoss", OBJPROP_COLOR, (g_cutLossMode == CUTLOSS_OFF) ? clrBlack : clrWhite);
+}
+void ActionToggleCutLoss()
+{
+   g_cutLossMode = (g_cutLossMode == CUTLOSS_BBOUTER) ? CUTLOSS_OFF : (ENUM_CUTLOSS_MODE)(g_cutLossMode + 1);
+   ApplyCutLossUI();
+   Print("Cut Loss: ",
+         g_cutLossMode == CUTLOSS_SMA5 ? "SMA 5" :
+         g_cutLossMode == CUTLOSS_BBMID ? "BB Middle" :
+         g_cutLossMode == CUTLOSS_BBOUTER ? "BB Outer (sell upper / buy lower)" : "OFF");
+}
 void ActionDelSell()
 {
    DelPO(ORDER_TYPE_SELL_LIMIT);
@@ -606,6 +654,18 @@ void ApplyBbBandUI()
       ObjectSetInteger(0, PREF+"BtnBbSell", OBJPROP_BGCOLOR, IsBbSell ? clrGreen : clrGray);
       ObjectSetInteger(0, PREF+"BtnBbSell", OBJPROP_COLOR, IsBbSell ? clrWhite : clrBlack);
    }
+   if(ObjectFind(0, PREF+"BtnBbLoBuy") >= 0)
+   {
+      ObjectSetString(0, PREF+"BtnBbLoBuy", OBJPROP_TEXT, IsBbLoBuy ? "BB Lo Buy: ON [8]" : "BB Lo Buy: OFF [8]");
+      ObjectSetInteger(0, PREF+"BtnBbLoBuy", OBJPROP_BGCOLOR, IsBbLoBuy ? clrGreen : clrGray);
+      ObjectSetInteger(0, PREF+"BtnBbLoBuy", OBJPROP_COLOR, IsBbLoBuy ? clrWhite : clrBlack);
+   }
+   if(ObjectFind(0, PREF+"BtnBbHiSell") >= 0)
+   {
+      ObjectSetString(0, PREF+"BtnBbHiSell", OBJPROP_TEXT, IsBbHiSell ? "BB Hi Sell: ON [9]" : "BB Hi Sell: OFF [9]");
+      ObjectSetInteger(0, PREF+"BtnBbHiSell", OBJPROP_BGCOLOR, IsBbHiSell ? clrGreen : clrGray);
+      ObjectSetInteger(0, PREF+"BtnBbHiSell", OBJPROP_COLOR, IsBbHiSell ? clrWhite : clrBlack);
+   }
 }
 void ActionToggleBbBuy()
 {
@@ -620,6 +680,20 @@ void ActionToggleBbSell()
    if(!IsBbSell) DeleteBbPendings(false);
    ApplyBbBandUI();
    Print("BB Sell (mid band): ", IsBbSell ? "ON" : "OFF");
+}
+void ActionToggleBbLoBuy()
+{
+   IsBbLoBuy = !IsBbLoBuy;
+   if(!IsBbLoBuy) DeleteBbPendingsTag("BB Lo Buy");
+   ApplyBbBandUI();
+   Print("BB Lo Buy (lower->mid 1:1): ", IsBbLoBuy ? "ON" : "OFF");
+}
+void ActionToggleBbHiSell()
+{
+   IsBbHiSell = !IsBbHiSell;
+   if(!IsBbHiSell) DeleteBbPendingsTag("BB Hi Sell");
+   ApplyBbBandUI();
+   Print("BB Hi Sell (upper->mid 1:1): ", IsBbHiSell ? "ON" : "OFF");
 }
 void ActionToggleDashboard()
 {
@@ -697,11 +771,14 @@ void HandleHotkey(const long key)
    else if(key == 53) ActionToggleSma35();   // 5 SMA 3/5
    else if(key == 54) ActionToggleBbBuy();   // 6 BB Buy
    else if(key == 55) ActionToggleBbSell();  // 7 BB Sell
+   else if(key == 56) ActionToggleBbLoBuy(); // 8 BB Lo Buy
+   else if(key == 57) ActionToggleBbHiSell(); // 9 BB Hi Sell
    else if(key == 72) ActionToggleDashboard(); // H
    else if(key == 85) ActionToggleQuote();   // U
    else if(key == 82) ActionReset();         // R
    else if(key == 84) ActionToggleTpMode();  // T
    else if(key == 67) ActionToggleCutProfit(); // C
+   else if(key == 76) ActionToggleCutLoss();   // L
    else return;
 
    ChartRedraw();
@@ -754,6 +831,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       else if(sparam == PREF+"SellNow") { PlaceSellNow(); ObjectSetInteger(0, PREF+"SellNow", OBJPROP_STATE, false); }
       else if(sparam == PREF+"BtnTpMode") { ActionToggleTpMode(); ObjectSetInteger(0, PREF+"BtnTpMode", OBJPROP_STATE, false); ChartRedraw(); }
       else if(sparam == PREF+"BtnCutProfit") { ActionToggleCutProfit(); ObjectSetInteger(0, PREF+"BtnCutProfit", OBJPROP_STATE, false); ChartRedraw(); }
+      else if(sparam == PREF+"BtnCutLoss") { ActionToggleCutLoss(); ObjectSetInteger(0, PREF+"BtnCutLoss", OBJPROP_STATE, false); ChartRedraw(); }
       else if(sparam == PREF+"DelBuy") {
          ActionDelBuy();
          ObjectSetInteger(0, PREF+"DelBuy", OBJPROP_STATE, false);
@@ -771,6 +849,8 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       else if(sparam == PREF+"BtnSma35") { ActionToggleSma35(); ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_STATE, false); }
       else if(sparam == PREF+"BtnBbBuy") { ActionToggleBbBuy(); ObjectSetInteger(0, PREF+"BtnBbBuy", OBJPROP_STATE, false); }
       else if(sparam == PREF+"BtnBbSell") { ActionToggleBbSell(); ObjectSetInteger(0, PREF+"BtnBbSell", OBJPROP_STATE, false); }
+      else if(sparam == PREF+"BtnBbLoBuy") { ActionToggleBbLoBuy(); ObjectSetInteger(0, PREF+"BtnBbLoBuy", OBJPROP_STATE, false); }
+      else if(sparam == PREF+"BtnBbHiSell") { ActionToggleBbHiSell(); ObjectSetInteger(0, PREF+"BtnBbHiSell", OBJPROP_STATE, false); }
       else if(sparam == PREF+"Reset") { ActionReset(); ObjectSetInteger(0, PREF+"Reset", OBJPROP_STATE, false); }
       // --- DETEKSI KLIK TOMBOL BULAT S&D ---
       else if(StringFind(sparam, ZONE_PREF + "BTN_") == 0) {
@@ -1811,21 +1891,16 @@ void ManageTpCutProfit()
    }
 }
 
-void ManageCutLossSma5()
+void CloseOnBodyBreak(const double level, const bool buyBreakDown, const bool sellBreakUp, const string label)
 {
-   if(!InpCutLossSma5) return;
-   if(g_sma5Handle == INVALID_HANDLE) return;
-
-   double sma[1];
-   if(CopyBuffer(g_sma5Handle, 0, 1, 1, sma) != 1 || sma[0] <= 0.0) return;
-
+   if(level <= 0.0) return;
    double open1 = iOpen(_Symbol, PERIOD_CURRENT, 1);
    double close1 = iClose(_Symbol, PERIOD_CURRENT, 1);
    if(open1 <= 0.0 || close1 <= 0.0) return;
 
    datetime closedBar = iTime(_Symbol, PERIOD_CURRENT, 1);
-   bool bodyBreakDown = (open1 > sma[0] && close1 < sma[0]);
-   bool bodyBreakUp   = (open1 < sma[0] && close1 > sma[0]);
+   bool bodyBreakDown = (open1 > level && close1 < level);
+   bool bodyBreakUp   = (open1 < level && close1 > level);
    if(!bodyBreakDown && !bodyBreakUp) return;
 
    for(int i = PositionsTotal() - 1; i >= 0; i--)
@@ -1839,14 +1914,46 @@ void ManageCutLossSma5()
       if(closedBar > 0 && posTime >= iTime(_Symbol, PERIOD_CURRENT, 0)) continue;
 
       bool isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
-      if(isBuy && !bodyBreakDown) continue;
-      if(!isBuy && !bodyBreakUp) continue;
+      if(isBuy && (!buyBreakDown || !bodyBreakDown)) continue;
+      if(!isBuy && (!sellBreakUp || !bodyBreakUp)) continue;
 
       if(trade.PositionClose(ticket))
-         Print("Cutloss SMA5: body candle break ", (isBuy ? "turun" : "naik"),
+         Print("CutLoss ", label, ": body break ", (isBuy ? "turun" : "naik"),
                " @ ", DoubleToString(close1, _Digits), " ticket ", ticket);
       else
-         Print("Cutloss SMA5 gagal ticket ", ticket, ": ", trade.ResultRetcodeDescription());
+         Print("CutLoss ", label, " gagal ticket ", ticket, ": ", trade.ResultRetcodeDescription());
+   }
+}
+
+void ManageCutLossSma5()
+{
+   if(g_cutLossMode == CUTLOSS_OFF) return;
+
+   if(g_cutLossMode == CUTLOSS_SMA5)
+   {
+      if(g_sma5Handle == INVALID_HANDLE) return;
+      double sma[1];
+      if(CopyBuffer(g_sma5Handle, 0, 1, 1, sma) != 1 || sma[0] <= 0.0) return;
+      CloseOnBodyBreak(sma[0], true, true, "SMA5");
+      return;
+   }
+
+   if(g_bbHandle == INVALID_HANDLE) return;
+   if(g_cutLossMode == CUTLOSS_BBMID)
+   {
+      double mid[1];
+      if(CopyBuffer(g_bbHandle, 0, 1, 1, mid) != 1 || mid[0] <= 0.0) return;
+      CloseOnBodyBreak(mid[0], true, true, "BB Mid");
+      return;
+   }
+
+   if(g_cutLossMode == CUTLOSS_BBOUTER)
+   {
+      double upper[1], lower[1];
+      if(CopyBuffer(g_bbHandle, 1, 1, 1, upper) != 1 || upper[0] <= 0.0) return;
+      if(CopyBuffer(g_bbHandle, 2, 1, 1, lower) != 1 || lower[0] <= 0.0) return;
+      CloseOnBodyBreak(lower[0], true, false, "BB Lower");
+      CloseOnBodyBreak(upper[0], false, true, "BB Upper");
    }
 }
 
@@ -1939,10 +2046,10 @@ void ManageSma35Entry()
 }
 
 string BbComment(const bool isBuy) { return isBuy ? "BB Buy" : "BB Sell"; }
+string BbOuterComment(const bool isBuy) { return isBuy ? "BB Lo Buy" : "BB Hi Sell"; }
 
-ulong FindBbPending(const bool isBuy)
+ulong FindBbPendingTag(const string tag)
 {
-   string tag = BbComment(isBuy);
    for(int i = OrdersTotal() - 1; i >= 0; i--)
    {
       ulong t = OrderGetTicket(i);
@@ -1955,9 +2062,10 @@ ulong FindBbPending(const bool isBuy)
    return 0;
 }
 
-bool HasBbPosition(const bool isBuy)
+ulong FindBbPending(const bool isBuy) { return FindBbPendingTag(BbComment(isBuy)); }
+
+bool HasBbPositionTag(const string tag, const bool isBuy)
 {
-   string tag = BbComment(isBuy);
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
       ulong t = PositionGetTicket(i);
@@ -1972,9 +2080,10 @@ bool HasBbPosition(const bool isBuy)
    return false;
 }
 
-void DeleteBbPendings(const bool isBuy)
+bool HasBbPosition(const bool isBuy) { return HasBbPositionTag(BbComment(isBuy), isBuy); }
+
+void DeleteBbPendingsTag(const string tag)
 {
-   string tag = BbComment(isBuy);
    for(int i = OrdersTotal() - 1; i >= 0; i--)
    {
       ulong t = OrderGetTicket(i);
@@ -1985,6 +2094,8 @@ void DeleteBbPendings(const bool isBuy)
       trade.OrderDelete(t);
    }
 }
+
+void DeleteBbPendings(const bool isBuy) { DeleteBbPendingsTag(BbComment(isBuy)); }
 
 void ManageOneBbSide(const bool isBuy)
 {
@@ -2070,10 +2181,96 @@ void ManageOneBbSide(const bool isBuy)
       Print(cmt, " gagal: ", trade.ResultRetcodeDescription());
 }
 
+void ManageOneBbOuter(const bool isBuy)
+{
+   if(g_bbHandle == INVALID_HANDLE) return;
+
+   double mid[1], upper[1], lower[1];
+   if(CopyBuffer(g_bbHandle, 0, 0, 1, mid) != 1 || mid[0] <= 0.0) return;
+   if(CopyBuffer(g_bbHandle, 1, 0, 1, upper) != 1 || upper[0] <= 0.0) return;
+   if(CopyBuffer(g_bbHandle, 2, 0, 1, lower) != 1 || lower[0] <= 0.0) return;
+   if(upper[0] <= mid[0] || mid[0] <= lower[0]) return;
+
+   double entry = NormalizeDouble(isBuy ? lower[0] : upper[0], _Digits);
+   double tp    = NormalizeDouble(mid[0], _Digits);
+   double sl    = NormalizeDouble(2.0 * entry - tp, _Digits);
+
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double minDist = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
+   double freeze  = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL) * _Point;
+   if(freeze > minDist) minDist = freeze;
+   if(minDist < _Point) minDist = _Point;
+
+   if(isBuy)
+   {
+      if(sl >= entry || tp <= entry) return;
+      if((entry - sl) < minDist || (tp - entry) < minDist) return;
+   }
+   else
+   {
+      if(sl <= entry || tp >= entry) return;
+      if((sl - entry) < minDist || (entry - tp) < minDist) return;
+   }
+
+   bool useStop = isBuy ? (ask < entry) : (bid > entry);
+   double mkt = isBuy ? ask : bid;
+   if(MathAbs(mkt - entry) < minDist) return;
+
+   string cmt = BbOuterComment(isBuy);
+   ulong existing = FindBbPendingTag(cmt);
+   if(existing > 0 && OrderSelect(existing))
+   {
+      long otype = OrderGetInteger(ORDER_TYPE);
+      bool isStop = (otype == ORDER_TYPE_BUY_STOP || otype == ORDER_TYPE_SELL_STOP);
+      if(isStop != useStop)
+      {
+         trade.OrderDelete(existing);
+         existing = 0;
+      }
+      else
+      {
+         double op = OrderGetDouble(ORDER_PRICE_OPEN);
+         double osl = OrderGetDouble(ORDER_SL);
+         double otp = OrderGetDouble(ORDER_TP);
+         if(MathAbs(op - entry) < _Point && MathAbs(osl - sl) < _Point && MathAbs(otp - tp) < _Point)
+            return;
+         if(trade.OrderModify(existing, entry, sl, tp, ORDER_TIME_GTC, 0))
+            return;
+         return;
+      }
+   }
+
+   if(HasBbPositionTag(cmt, isBuy)) return;
+
+   string blockReason = "";
+   if(IsTradingBlocked(blockReason, 1)) return;
+
+   ENUM_ORDER_TYPE ot = isBuy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   double lot = GetResolvedLot(ot, entry, sl);
+   if(lot <= 0.0) return;
+
+   bool ok = false;
+   if(isBuy)
+      ok = useStop ? trade.BuyStop(lot, entry, _Symbol, sl, tp, ORDER_TIME_GTC, 0, cmt)
+                   : trade.BuyLimit(lot, entry, _Symbol, sl, tp, ORDER_TIME_GTC, 0, cmt);
+   else
+      ok = useStop ? trade.SellStop(lot, entry, _Symbol, sl, tp, ORDER_TIME_GTC, 0, cmt)
+                   : trade.SellLimit(lot, entry, _Symbol, sl, tp, ORDER_TIME_GTC, 0, cmt);
+
+   if(ok)
+      Print(cmt, " pending ", (useStop ? "Stop" : "Limit"),
+            " @ ", entry, " SL=", sl, " TP=", tp, " (1:1) Lot=", lot);
+   else
+      Print(cmt, " gagal: ", trade.ResultRetcodeDescription());
+}
+
 void ManageBbBandOrders()
 {
-   if(IsBbBuy)  ManageOneBbSide(true);
-   if(IsBbSell) ManageOneBbSide(false);
+   if(IsBbBuy)    ManageOneBbSide(true);
+   if(IsBbSell)   ManageOneBbSide(false);
+   if(IsBbLoBuy)  ManageOneBbOuter(true);
+   if(IsBbHiSell) ManageOneBbOuter(false);
 }
 
 void ManagePendingOrders()
@@ -2092,7 +2289,7 @@ void ManagePendingOrders()
       long type = OrderGetInteger(ORDER_TYPE);
       if(!IsBuyPendingType(type) && !IsSellPendingType(type)) continue;
       string cmt = OrderGetString(ORDER_COMMENT);
-      if(cmt == "BB Buy" || cmt == "BB Sell") continue;
+      if(cmt == "BB Buy" || cmt == "BB Sell" || cmt == "BB Lo Buy" || cmt == "BB Hi Sell") continue;
 
       datetime setup = (datetime)OrderGetInteger(ORDER_TIME_SETUP);
       if(setup <= 0 || now < setup + expireSec) continue;
@@ -2534,7 +2731,8 @@ void InitLayout()
    g_yDraw   = g_yLot + 16;
    g_yFields = g_yDraw + g_btnH + 6;
    g_yMode   = g_yFields + 8 * g_fieldGap + 4;
-   g_yBuy    = g_yMode + g_btnH + 3;
+   g_yCutLoss = g_yMode + g_btnH + 3;
+   g_yBuy    = g_yCutLoss + g_btnH + 3;
    g_yDel    = g_yBuy + g_btnH + 3;
    g_yCloseP = g_yDel + g_btnH + 3;
    g_yCloseO = g_yCloseP + g_btnH + 3;
@@ -2543,7 +2741,8 @@ void InitLayout()
    g_yAuto2  = g_yAuto1 + g_btnH + 3;
    g_ySma35  = g_yAuto2 + g_btnH + 3;
    g_yBb     = g_ySma35 + g_btnH + 3;
-   g_yReset  = g_yBb + g_btnH + 3;
+   g_yBbOuter = g_yBb + g_btnH + 3;
+   g_yReset  = g_yBbOuter + g_btnH + 3;
    PANEL_H   = (g_yReset - UI_Y) + g_btnH + 8;
 }
 
@@ -2576,8 +2775,10 @@ void CreateDashboard() {
    }
    CreateButton("BtnTpMode", 20, g_yMode, 230, g_btnH, "TP [T]", clrTeal, clrWhite);
    CreateButton("BtnCutProfit", 270, g_yMode, 230, g_btnH, "Cut Profit: OFF [C]", clrGray, clrWhite);
+   CreateButton("BtnCutLoss", 20, g_yCutLoss, PANEL_W-40, g_btnH, "CutLoss: SMA 5 [L]", clrFireBrick, clrWhite);
    ApplyTpModeUI();
    ApplyCutProfitUI();
+   ApplyCutLossUI();
    CreateButton("BtnBuyL", 20, g_yBuy, 230, g_btnH, "Buy Order [B]", clrBlue, clrWhite);
    CreateButton("BtnSellL", 270, g_yBuy, 230, g_btnH, "Sell Order [S]", clrOrange, clrWhite);
    CreateButton("DelBuy", 20, g_yDel, 230, g_btnH, "Del Buy [Q]", clrBlue, clrWhite);
@@ -2593,6 +2794,8 @@ void CreateDashboard() {
    CreateButton("BtnSma35", 20, g_ySma35, PANEL_W-40, g_btnH, "SMA 3/5: OFF [5]", clrGray, clrBlack);
    CreateButton("BtnBbBuy", 20, g_yBb, 230, g_btnH, "BB Buy: OFF [6]", clrGray, clrBlack);
    CreateButton("BtnBbSell", 270, g_yBb, 230, g_btnH, "BB Sell: OFF [7]", clrGray, clrBlack);
+   CreateButton("BtnBbLoBuy", 20, g_yBbOuter, 230, g_btnH, "BB Lo Buy: OFF [8]", clrGray, clrBlack);
+   CreateButton("BtnBbHiSell", 270, g_yBbOuter, 230, g_btnH, "BB Hi Sell: OFF [9]", clrGray, clrBlack);
    CreateButton("Reset", 20, g_yReset, PANEL_W-40, g_btnH, "Reset [R]", clrGray, clrBlack);
    ApplyAllAutoUI();
    ApplySma35UI();
@@ -2615,6 +2818,8 @@ void CreateDashboard() {
    ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_ZORDER, 10);
    ObjectSetInteger(0, PREF+"BtnBbBuy", OBJPROP_ZORDER, 10);
    ObjectSetInteger(0, PREF+"BtnBbSell", OBJPROP_ZORDER, 10);
+   ObjectSetInteger(0, PREF+"BtnBbLoBuy", OBJPROP_ZORDER, 10);
+   ObjectSetInteger(0, PREF+"BtnBbHiSell", OBJPROP_ZORDER, 10);
    ObjectSetInteger(0, PREF+"Reset", OBJPROP_ZORDER, 10);
 
 
@@ -2683,6 +2888,7 @@ int GetInitialY(string name) {
    }
    
    if(name == PREF+"BtnTpMode" || name == PREF+"BtnCutProfit") return g_yMode;
+   if(name == PREF+"BtnCutLoss") return g_yCutLoss;
    if(name == PREF+"BtnBuyL" || name == PREF+"BtnSellL") return g_yBuy;
    if(name == PREF+"DelBuy" || name == PREF+"DelSell") return g_yDel;
    if(name == PREF+"ClosePos") return g_yCloseP;
@@ -2692,6 +2898,7 @@ int GetInitialY(string name) {
    if(name == PREF+"BtnAutoDBR" || name == PREF+"BtnAutoRBD") return g_yAuto2;
    if(name == PREF+"BtnSma35") return g_ySma35;
    if(name == PREF+"BtnBbBuy" || name == PREF+"BtnBbSell") return g_yBb;
+   if(name == PREF+"BtnBbLoBuy" || name == PREF+"BtnBbHiSell") return g_yBbOuter;
    if(name == PREF+"Reset") return g_yReset;
    return UI_Y;
 }
