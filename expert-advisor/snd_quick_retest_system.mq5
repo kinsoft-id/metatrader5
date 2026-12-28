@@ -41,6 +41,7 @@ const int           InpMaxOpenSimultaneous = 2;  // Max posisi/order terbuka ber
 input bool          InpHardDailyStop = false;     // Hard Daily Stop (close semua + disable)
 input double        InpMaxDailyLossPercent = 2.0; // Hard stop jika Daily PnL+floating <= -%
 input int           InpPendingExpireMinutes = 60; // Cancel pending jika tidak kejemput (menit)
+input bool          InpCutLossSma5 = true;       // Cutloss close candle: body break SMA 5
 input int           InpLossStreakLimit = 2;      // Jumlah loss berurutan pemicu jeda (0 = OFF)
 input int           InpLossCooldownMinutes = 5; // Lama jeda setelah loss berurutan (menit)
 input int           InpLossGroupSeconds = 5;     // Close dalam X detik = 1 hasil (0 = per posisi)
@@ -87,6 +88,7 @@ string   g_blockReason = "";
 datetime g_blockShowUntil = 0;
 int g_emaFastHandle = INVALID_HANDLE;
 int g_emaSlowHandle = INVALID_HANDLE;
+int g_sma5Handle = INVALID_HANDLE;
 // Di bagian atas (ubah variabel global menjadi tanpa nilai instan dahulu)
 string PREF;
 string ZONE_PREF;
@@ -205,6 +207,7 @@ double ClipTpToOppositeZone(const bool isBuy, const double entry, const double t
 void   ManageOppositeZoneCutProfit();
 void   ManageEmaCutProfit();
 void   ManageTpCutProfit();
+void   ManageCutLossSma5();
 void   UpdateHardStopLabel();
 bool   IsTradingBlocked(string &reason, const int extraPositions = 0);
 void   ActionDrawLine();
@@ -264,6 +267,12 @@ int OnInit()
          return INIT_FAILED;
       }
    }
+   g_sma5Handle = iMA(_Symbol, PERIOD_CURRENT, 5, 0, MODE_SMA, PRICE_CLOSE);
+   if(g_sma5Handle == INVALID_HANDLE)
+   {
+      Print("Gagal membuat handle SMA 5");
+      return INIT_FAILED;
+   }
    g_cutPrevDiff = 0.0; // global bertahan saat ganti timeframe, jadi direset di sini
 
    CreateDashboard(); 
@@ -285,6 +294,7 @@ void OnDeinit(const int reason)
    EventKillTimer();
    if(g_emaFastHandle != INVALID_HANDLE) IndicatorRelease(g_emaFastHandle);
    if(g_emaSlowHandle != INVALID_HANDLE) IndicatorRelease(g_emaSlowHandle);
+   if(g_sma5Handle != INVALID_HANDLE) IndicatorRelease(g_sma5Handle);
    for(int i = 0; i < 4; i++)
       if(g_cutEmaHandle[i] != INVALID_HANDLE) IndicatorRelease(g_cutEmaHandle[i]);
    ObjectsDeleteAll(0, PREF); 
@@ -306,6 +316,7 @@ void OnTick() {
    datetime curBarTime = iTime(_Symbol, _Period, 0);
    if(curBarTime != lastBarTime) {
       lastBarTime = curBarTime;
+      ManageCutLossSma5();
       ScanSD();
    }
 }
@@ -1710,6 +1721,45 @@ void ManageTpCutProfit()
          Print("Cut profit ", levelName, " @ ", DoubleToString(mark, _Digits), " ticket ", ticket);
       else
          Print("Cut profit ", levelName, " gagal ticket ", ticket, ": ", trade.ResultRetcodeDescription());
+   }
+}
+
+void ManageCutLossSma5()
+{
+   if(!InpCutLossSma5) return;
+   if(g_sma5Handle == INVALID_HANDLE) return;
+
+   double sma[1];
+   if(CopyBuffer(g_sma5Handle, 0, 1, 1, sma) != 1 || sma[0] <= 0.0) return;
+
+   double open1 = iOpen(_Symbol, PERIOD_CURRENT, 1);
+   double close1 = iClose(_Symbol, PERIOD_CURRENT, 1);
+   if(open1 <= 0.0 || close1 <= 0.0) return;
+
+   datetime closedBar = iTime(_Symbol, PERIOD_CURRENT, 1);
+   bool bodyBreakDown = (open1 > sma[0] && close1 < sma[0]);
+   bool bodyBreakUp   = (open1 < sma[0] && close1 > sma[0]);
+   if(!bodyBreakDown && !bodyBreakUp) return;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(!PositionSelectByTicket(ticket)) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagicNumber) continue;
+
+      datetime posTime = (datetime)PositionGetInteger(POSITION_TIME);
+      if(closedBar > 0 && posTime >= iTime(_Symbol, PERIOD_CURRENT, 0)) continue;
+
+      bool isBuy = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
+      if(isBuy && !bodyBreakDown) continue;
+      if(!isBuy && !bodyBreakUp) continue;
+
+      if(trade.PositionClose(ticket))
+         Print("Cutloss SMA5: body candle break ", (isBuy ? "turun" : "naik"),
+               " @ ", DoubleToString(close1, _Digits), " ticket ", ticket);
+      else
+         Print("Cutloss SMA5 gagal ticket ", ticket, ": ", trade.ResultRetcodeDescription());
    }
 }
 
