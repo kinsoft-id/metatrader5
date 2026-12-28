@@ -1996,7 +1996,7 @@ void ManageSma35Entry()
 
    double entry = isBuy ? ask : bid;
    double sl    = bbMid[0];
-   double tp    = 2.0 * entry - sl;
+   double tp    = 3.0 * entry - 2.0 * sl;
    sl = NormalizeDouble(sl, _Digits);
    tp = NormalizeDouble(tp, _Digits);
 
