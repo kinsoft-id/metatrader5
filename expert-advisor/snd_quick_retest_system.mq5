@@ -20,7 +20,7 @@ enum ENUM_EMA_FILTER_MODE
    EMAFILTER_ON   = 1, // On
    EMAFILTER_AUTO = 2  // Auto Limit Saja
 };
-const ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter EMA cepat vs lambat
+input ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter EMA cepat vs lambat
 input int  InpEmaFast = 5;        // EMA cepat
 input int  InpEmaSlow = 20;       // EMA lambat
 
@@ -41,7 +41,7 @@ const int           InpMaxOpenSimultaneous = 2;  // Max posisi/order terbuka ber
 input bool          InpHardDailyStop = false;     // Hard Daily Stop (close semua + disable)
 input double        InpMaxDailyLossPercent = 2.0; // Hard stop jika Daily PnL+floating <= -%
 input int           InpPendingExpireMinutes = 60; // Cancel pending jika tidak kejemput (menit)
-input bool          InpCutLossSma5 = true;       // Cutloss close candle: body break SMA 5
+input bool          InpCutLossSma5 = false;       // Cutloss close candle: body break SMA 5
 input int           InpLossStreakLimit = 2;      // Jumlah loss berurutan pemicu jeda (0 = OFF)
 input int           InpLossCooldownMinutes = 5; // Lama jeda setelah loss berurutan (menit)
 input int           InpLossGroupSeconds = 5;     // Close dalam X detik = 1 hasil (0 = per posisi)
@@ -86,7 +86,7 @@ enum ENUM_CUTLOSS_MODE
 CTrade trade;
 ENUM_TP_MODE  g_tpMode = TPMODE_TP2;
 ENUM_CUT_MODE g_cutMode = CUT_OFF;
-ENUM_CUTLOSS_MODE g_cutLossMode = CUTLOSS_SMA5;
+ENUM_CUTLOSS_MODE g_cutLossMode = CUTLOSS_OFF;
 const int g_cutPeriods[4] = {20, 50, 100, 200};
 int      g_cutEmaHandle[4] = {INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE, INVALID_HANDLE};
 double   g_cutPrevDiff = 0.0;
