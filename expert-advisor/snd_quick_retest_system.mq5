@@ -21,8 +21,8 @@ enum ENUM_EMA_FILTER_MODE
    EMAFILTER_AUTO = 2  // Auto Limit Saja
 };
 input ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter EMA cepat vs lambat
-input int  InpEmaFast = 100;        // EMA cepat
-input int  InpEmaSlow = 200;       // EMA lambat
+input int  InpEmaFast = 20;        // EMA cepat
+input int  InpEmaSlow = 50;       // EMA lambat
 
 enum ENUM_LOT_MODE
 {
