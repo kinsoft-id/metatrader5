@@ -660,13 +660,13 @@ void ApplyEmaLevelUI()
 {
    if(ObjectFind(0, PREF+"BtnEma50") >= 0)
    {
-      ObjectSetString(0, PREF+"BtnEma50", OBJPROP_TEXT, IsEma50 ? "EMA50 SL100: ON [E]" : "EMA50 SL100: OFF [E]");
+      ObjectSetString(0, PREF+"BtnEma50", OBJPROP_TEXT, IsEma50 ? "EMA 50: ON [E]" : "EMA 50: OFF [E]");
       ObjectSetInteger(0, PREF+"BtnEma50", OBJPROP_BGCOLOR, IsEma50 ? clrGreen : clrGray);
       ObjectSetInteger(0, PREF+"BtnEma50", OBJPROP_COLOR, IsEma50 ? clrWhite : clrBlack);
    }
    if(ObjectFind(0, PREF+"BtnEma100") >= 0)
    {
-      ObjectSetString(0, PREF+"BtnEma100", OBJPROP_TEXT, IsEma100 ? "EMA100 SL200: ON [F]" : "EMA100 SL200: OFF [F]");
+      ObjectSetString(0, PREF+"BtnEma100", OBJPROP_TEXT, IsEma100 ? "EMA 100: ON [F]" : "EMA 100: OFF [F]");
       ObjectSetInteger(0, PREF+"BtnEma100", OBJPROP_BGCOLOR, IsEma100 ? clrGreen : clrGray);
       ObjectSetInteger(0, PREF+"BtnEma100", OBJPROP_COLOR, IsEma100 ? clrWhite : clrBlack);
    }
@@ -2892,8 +2892,8 @@ void CreateDashboard() {
    CreateButton("BtnBbSell", 270, g_yBb, 230, g_btnH, "BB Sell: OFF [7]", clrGray, clrBlack);
    CreateButton("BtnBbLoBuy", 20, g_yBbOuter, 230, g_btnH, "BB Lo Buy: OFF [8]", clrGray, clrBlack);
    CreateButton("BtnBbHiSell", 270, g_yBbOuter, 230, g_btnH, "BB Hi Sell: OFF [9]", clrGray, clrBlack);
-   CreateButton("BtnEma50", 20, g_yEmaLevel, 230, g_btnH, "EMA50 SL100: OFF [E]", clrGray, clrBlack);
-   CreateButton("BtnEma100", 270, g_yEmaLevel, 230, g_btnH, "EMA100 SL200: OFF [F]", clrGray, clrBlack);
+   CreateButton("BtnEma50", 20, g_yEmaLevel, 230, g_btnH, "EMA 50: OFF [E]", clrGray, clrBlack);
+   CreateButton("BtnEma100", 270, g_yEmaLevel, 230, g_btnH, "EMA 100: OFF [F]", clrGray, clrBlack);
    CreateButton("Reset", 20, g_yReset, PANEL_W-40, g_btnH, "Reset [R]", clrGray, clrBlack);
    ApplyAllAutoUI();
    ApplySma35UI();
