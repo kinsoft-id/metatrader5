@@ -23,18 +23,22 @@
 //+------------------------------------------------------------------+
 #property copyright "Original © Zeiierman - CC BY-NC-SA 4.0"
 #property link      "https://creativecommons.org/licenses/by-nc-sa/4.0/"
-#property version   "1.30"
+#property version   "1.40"
 #property indicator_chart_window
 #property indicator_plots 0
 
 #define MAX_LEVELS 5
 #define PREFIX     "BOP_"
+#define FONT_TEXT  "Arial"
+#define FONT_BOLD  "Arial Bold"
+#define FONT_SIZE  9
 
 input group "Settings"
 input double InpPerc        = 1.0;      // Percentage Step (%)
 input int    InpLines       = 5;        // Number of Lines (1-5)
 input bool   InpHideZero    = true;     // Disable 0.00%
 input bool   InpShowPanel   = true;     // Show Statistic Panel
+input bool   InpPanelDark   = true;     // Panel tema gelap (false = terang)
 input int    InpHistoryBars = 5000;     // Jumlah candle historis (0 = semua)
 
 input group "Simulasi Trading"
@@ -398,95 +402,164 @@ int DrawLevels(const Stats &s, const bool green,
   }
 
 //+------------------------------------------------------------------+
-//| Empat baris panel untuk satu simulasi                            |
-//+------------------------------------------------------------------+
-void SimRows(const Sim &t, const string title, const string info, const int at,
-             string &text[], string &tips[], color &clr[])
-  {
-   int    trades = t.wins + t.losses;
-   double wr     = trades > 0 ? (double)t.wins / trades * 100.0 : 0.0;
-   color  fg     = (color)ChartGetInteger(0, CHART_COLOR_FOREGROUND);
-
-   text[at]     = "--- " + title + " ---";
-   text[at + 1] = "Trade: " + IntegerToString(trades) +
-                  " (W " + IntegerToString(t.wins) +
-                  " / L " + IntegerToString(t.losses) + ")";
-   text[at + 2] = "Win rate: " + DoubleToString(wr, 2) + "% (impas " +
-                  DoubleToString(100.0 / (1.0 + InpRR), 1) + "%)";
-   text[at + 3] = "Net: " + (t.netR > 0 ? "+" : "") + DoubleToString(t.netR, 1) + " R";
-   tips[at]     = info + ", SL di sisi seberang, TP = " +
-                  DoubleToString(InpRR, 1) + " R";
-   tips[at + 1] = "Jumlah posisi simulasi yang sudah tertutup";
-   tips[at + 2] = "Impas = win rate minimal agar tidak rugi pada RR ini";
-   tips[at + 3] = "Total hasil, 1 R = risiko satu posisi";
-   clr[at]      = clrGray;
-   clr[at + 1]  = fg;
-   clr[at + 2]  = fg;
-   clr[at + 3]  = t.netR >= 0 ? clrGreen : clrRed;
-  }
-
-//+------------------------------------------------------------------+
 //| Panel statistik di kanan atas                                    |
 //+------------------------------------------------------------------+
+void PanelRect(const string id, const int xRight, const int y,
+               const int w, const int h, const color bg, const color border)
+  {
+   string name = PREFIX + id;
+   if(ObjectFind(0, name) < 0)
+     {
+      ObjectCreate(0, name, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+      ObjectSetInteger(0, name, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      SetCommon(name);
+     }
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, xRight + w);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, h);
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, border);
+  }
+
+void PanelText(const string id, const int xRight, const int y,
+               const string text, const color clr, const string tip,
+               const ENUM_ANCHOR_POINT anchor, const bool bold = false)
+  {
+   string name = PREFIX + id;
+   if(ObjectFind(0, name) < 0)
+     {
+      ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, FONT_SIZE);
+      SetCommon(name);
+     }
+   ObjectSetString(0, name, OBJPROP_FONT, bold ? FONT_BOLD : FONT_TEXT);
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, anchor);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, xRight);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetString(0, name, OBJPROP_TOOLTIP, tip);
+  }
+
+string Percent(const int part, const int total)
+  {
+   return(DoubleToString(total > 0 ? 100.0 * part / total : 0.0, 1) + "%");
+  }
+
 void DrawPanel(const Stats &s)
   {
-   int    total = s.wins + s.losses;
-   double wr    = total > 0 ? (double)s.wins / total * 100.0 : 0.0;
+//--- palet
+   color cBg    = InpPanelDark ? C'17,24,39'    : C'255,255,255';
+   color cLine  = InpPanelDark ? C'45,55,72'    : C'226,232,240';
+   color cText  = InpPanelDark ? C'243,244,246' : C'17,24,39';
+   color cMuted = InpPanelDark ? C'148,163,184' : C'100,116,139';
+   color cUp    = InpPanelDark ? C'52,211,153'  : C'5,150,105';
+   color cDown  = InpPanelDark ? C'248,113,113' : C'220,38,38';
 
-   string bgName = PREFIX + "PANEL";
-   if(ObjectFind(0, bgName) < 0)
+//--- ukuran mengikuti teks asli, jadi tetap rapi di layar DPI tinggi
+   uint tw = 0, th = 0;
+   TextSetFont(FONT_BOLD, -FONT_SIZE * 10);
+   TextGetSize("BREAKOUT PROBABILITY", tw, th);
+   int titleW = (int)tw;
+   TextGetSize("Menang / Kalah", tw, th);
+   int labelW = (int)tw;
+   TextGetSize("0000/0000", tw, th);
+   int colW   = (int)tw;
+
+   int pad    = (int)th;
+   int rowH   = (int)MathRound(th * 1.5);
+   int gap    = (int)th;
+   int width  = (int)MathMax(labelW + 2 * (gap + colW), titleW) + 2 * pad;
+   int right  = (int)th / 2;                  // jarak dari tepi kanan chart
+   int top    = (int)th * 2;                  // di bawah nama EA
+   int xLabel = right + width - pad;          // tepi kiri isi panel
+   int xLimit = right + pad;                  // tepi kanan kolom Limit
+   int xStop  = xLimit + colW + gap;          // tepi kanan kolom Stop
+   int rows   = InpShowTrade ? 9 : 3;
+   int height = rows * rowH + 2 * pad + (InpShowTrade ? pad : 0);
+
+   PanelRect("PANEL", right, top, width, height, cBg, cLine);
+
+//--- ringkasan level
+   int y     = top + pad;
+   int total = s.wins + s.losses;
+   PanelText("TITLE", xLabel, y, "BREAKOUT PROBABILITY", cText, "",
+             ANCHOR_LEFT_UPPER, true);
+   y += rowH;
+   PanelText("L1", xLabel, y, "Profitability", cMuted, "Win/Loss ratio",
+             ANCHOR_LEFT_UPPER);
+   PanelText("V1", xLimit, y, Percent(s.wins, total), cText, "Win/Loss ratio",
+             ANCHOR_RIGHT_UPPER, true);
+   y += rowH;
+   string tip = "Level pertama tersentuh / gagal tersentuh";
+   PanelText("L2", xLabel, y, "Win / Loss", cMuted, tip, ANCHOR_LEFT_UPPER);
+   PanelText("V2", xLimit, y,
+             IntegerToString(s.wins) + " / " + IntegerToString(s.losses),
+             cText, tip, ANCHOR_RIGHT_UPPER);
+
+   if(!InpShowTrade)
+      return;
+
+//--- tabel simulasi: Stop vs Limit
+   y += rowH + pad / 2;
+   PanelRect("SEP", right + pad, y, width - 2 * pad, 1, cLine, cLine);
+   y += pad / 2;
+
+   string tipStop  = "Entry stop di high/low candle sebelumnya";
+   string tipLimit = "Entry limit di 50% candle sebelumnya";
+   PanelText("H0", xLabel, y, "Simulasi", cMuted, "", ANCHOR_LEFT_UPPER);
+   PanelText("H1", xStop, y, "STOP", cMuted, tipStop, ANCHOR_RIGHT_UPPER, true);
+   PanelText("H2", xLimit, y, "LIMIT", cMuted, tipLimit, ANCHOR_RIGHT_UPPER, true);
+
+   string labels[4] = {"Trade", "Menang / Kalah", "Win rate", "Net (R)"};
+   double breakEven = 100.0 / (1.0 + InpRR);
+
+   for(int i = 0; i < 4; i++)
      {
-      ObjectCreate(0, bgName, OBJ_RECTANGLE_LABEL, 0, 0, 0);
-      ObjectSetInteger(0, bgName, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
-      ObjectSetInteger(0, bgName, OBJPROP_XDISTANCE, 230);
-      ObjectSetInteger(0, bgName, OBJPROP_YDISTANCE, 20);
-      ObjectSetInteger(0, bgName, OBJPROP_XSIZE, 220);
-      ObjectSetInteger(0, bgName, OBJPROP_BORDER_TYPE, BORDER_FLAT);
-      ObjectSetInteger(0, bgName, OBJPROP_COLOR, clrGray);
-      SetCommon(bgName);
-     }
-   ObjectSetInteger(0, bgName, OBJPROP_BGCOLOR,
-                    ChartGetInteger(0, CHART_COLOR_BACKGROUND));
+      y += rowH;
+      string id = IntegerToString(i);
+      PanelText("T" + id, xLabel, y, labels[i], cMuted, "", ANCHOR_LEFT_UPPER);
 
-   int rows = InpShowTrade ? 11 : 3;
-   ObjectSetInteger(0, bgName, OBJPROP_YSIZE, rows * 19 + 8);
-
-   color  fg     = (color)ChartGetInteger(0, CHART_COLOR_FOREGROUND);
-
-   string text[11], tips[11];
-   color  clr[11];
-   text[0] = "WIN: "  + IntegerToString(s.wins);
-   text[1] = "LOSS: " + IntegerToString(s.losses);
-   text[2] = "Profitability: " + DoubleToString(wr, 2) + "%";
-   tips[0] = "Number of times price has reached the first highest percentage level";
-   tips[1] = "Number of times price failed to reach the first highest percentage level";
-   tips[2] = "Win/Loss ratio";
-   clr[0]  = clrGreen;
-   clr[1]  = clrRed;
-   clr[2]  = fg;
-
-   SimRows(s.stopSim, "Stop di High/Low", "Entry stop di high/low sebelumnya",
-           3, text, tips, clr);
-   SimRows(s.limitSim, "Limit di Tengah", "Entry limit di 50% candle sebelumnya",
-           7, text, tips, clr);
-
-   for(int i = 0; i < rows; i++)
-     {
-      string name = PREFIX + "ROW" + IntegerToString(i);
-      if(ObjectFind(0, name) < 0)
+      for(int c = 0; c < 2; c++)
         {
-         ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
-         ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
-         ObjectSetInteger(0, name, OBJPROP_ANCHOR, ANCHOR_UPPER);
-         ObjectSetInteger(0, name, OBJPROP_XDISTANCE, 120);
-         ObjectSetInteger(0, name, OBJPROP_YDISTANCE, 24 + i * 19);
-         ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 10);
-         SetCommon(name);
+         Sim sim = (c == 0) ? s.stopSim : s.limitSim;
+         int n   = sim.wins + sim.losses;
+         string value;
+         color  clr = cText;
+
+         if(i == 0)
+            value = IntegerToString(n);
+         else
+            if(i == 1)
+               value = IntegerToString(sim.wins) + "/" + IntegerToString(sim.losses);
+            else
+               if(i == 2)
+                 {
+                  value = Percent(sim.wins, n);
+                  if(n > 0)
+                     clr = (100.0 * sim.wins / n >= breakEven) ? cUp : cDown;
+                 }
+               else
+                 {
+                  value = (sim.netR > 0 ? "+" : "") + DoubleToString(sim.netR, 1);
+                  if(sim.netR != 0)
+                     clr = sim.netR > 0 ? cUp : cDown;
+                 }
+
+         PanelText("C" + IntegerToString(c) + id, c == 0 ? xStop : xLimit, y,
+                   value, clr, c == 0 ? tipStop : tipLimit,
+                   ANCHOR_RIGHT_UPPER, i >= 2);
         }
-      ObjectSetString(0, name, OBJPROP_TEXT, text[i]);
-      ObjectSetString(0, name, OBJPROP_TOOLTIP, tips[i]);
-      ObjectSetInteger(0, name, OBJPROP_COLOR, clr[i]);
      }
+
+   y += rowH;
+   PanelText("FOOT", xLabel, y,
+             "RR " + DoubleToString(InpRR, 1) + "  |  impas " +
+             DoubleToString(breakEven, 1) + "%",
+             cMuted, "1 R = risiko satu posisi", ANCHOR_LEFT_UPPER);
   }
 
 //+------------------------------------------------------------------+
