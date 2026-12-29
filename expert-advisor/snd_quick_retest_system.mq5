@@ -232,6 +232,7 @@ void   ApplyCutLossUI();
 void   ActionToggleCutLoss();
 void   CloseOnBodyBreak(const double level, const bool buyBreakDown, const bool sellBreakUp, const string label);
 void   ManageSma35Entry();
+void   PlaceOrUpdateSma5Pending(const bool isBuy, const double entry, const double sl, const double tp, const double minDist);
 void   ApplySma35UI();
 void   ActionToggleSma35();
 void   ApplyBbBandUI();
@@ -633,9 +634,14 @@ void ApplySma35UI()
 void ActionToggleSma35()
 {
    IsSma35 = !IsSma35;
-   if(!IsSma35) g_lastSma35Bar = 0;
+   if(!IsSma35)
+   {
+      g_lastSma35Bar = 0;
+      DeleteBbPendingsTag("SMA5 Buy");
+      DeleteBbPendingsTag("SMA5 Sell");
+   }
    ApplySma35UI();
-   Print("SMA 5 entry: ", IsSma35 ? "ON" : "OFF");
+   Print("SMA 5 pending: ", IsSma35 ? "ON" : "OFF");
 }
 void ApplyBbBandUI()
 {
@@ -1956,82 +1962,117 @@ void ManageCutLossSma5()
 
 void ManageSma35Entry()
 {
-   if(!IsSma35) return;
+   if(!IsSma35)
+   {
+      DeleteBbPendingsTag("SMA5 Buy");
+      DeleteBbPendingsTag("SMA5 Sell");
+      return;
+   }
    if(g_sma5Handle == INVALID_HANDLE || g_bbHandle == INVALID_HANDLE) return;
 
-   datetime bar0 = iTime(_Symbol, PERIOD_CURRENT, 0);
-   if(bar0 > 0 && bar0 == g_lastSma35Bar) return;
-
-   double sma5[2];
-   if(CopyBuffer(g_sma5Handle, 0, 0, 2, sma5) < 2 || sma5[0] <= 0.0) return;
-
-   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double mkt = (ask + bid) * 0.5;
-   double pad = GetSpreadPrice() * 3.0;
-   if(pad < 10.0 * _Point) pad = 10.0 * _Point;
-   if(MathAbs(mkt - sma5[0]) > pad) return;
-
-   double bbMid[1];
+   double sma5[1], bbMid[1];
+   if(CopyBuffer(g_sma5Handle, 0, 0, 1, sma5) != 1 || sma5[0] <= 0.0) return;
    if(CopyBuffer(g_bbHandle, 0, 0, 1, bbMid) != 1 || bbMid[0] <= 0.0) return;
-
-   string emaReason = "";
-   bool wantBuy  = EmaFilterAllowsEntry(true, emaReason);
-   bool wantSell = EmaFilterAllowsEntry(false, emaReason);
-   if(InpEmaFilterMode != EMAFILTER_ON)
-   {
-      wantBuy  = (sma5[0] >= sma5[1]);
-      wantSell = !wantBuy;
-   }
-   if(!wantBuy && !wantSell) return;
 
    double minDist = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL) * _Point;
    double freeze  = (double)SymbolInfoInteger(_Symbol, SYMBOL_TRADE_FREEZE_LEVEL) * _Point;
    if(freeze > minDist) minDist = freeze;
    if(minDist < _Point) minDist = _Point;
 
-   bool isBuy = wantBuy && !wantSell;
-   if(wantBuy && wantSell)
-      isBuy = (sma5[0] >= sma5[1]);
+   double entry = NormalizeDouble(sma5[0], _Digits);
+   double sl    = NormalizeDouble(bbMid[0], _Digits);
+   double tp    = NormalizeDouble(3.0 * entry - 2.0 * sl, _Digits);
 
-   double entry = isBuy ? ask : bid;
-   double sl    = bbMid[0];
-   double tp    = 3.0 * entry - 2.0 * sl;
-   sl = NormalizeDouble(sl, _Digits);
-   tp = NormalizeDouble(tp, _Digits);
+   bool geomBuy  = (sl < entry && tp > entry && (entry - sl) >= minDist && (tp - entry) >= minDist);
+   bool geomSell = (sl > entry && tp < entry && tp > 0.0 && (sl - entry) >= minDist && (entry - tp) >= minDist);
 
-   if(isBuy)
+   string emaReason = "";
+   bool emaBuy  = EmaFilterAllowsEntry(true, emaReason);
+   bool emaSell = EmaFilterAllowsEntry(false, emaReason);
+   bool wantBuy  = geomBuy && emaBuy;
+   bool wantSell = geomSell && emaSell;
+
+   if(!wantBuy)  DeleteBbPendingsTag("SMA5 Buy");
+   if(!wantSell) DeleteBbPendingsTag("SMA5 Sell");
+
+   if(!wantBuy && !wantSell)
    {
-      if(sl >= entry || tp <= entry) return;
-      if((entry - sl) < minDist || (tp - entry) < minDist) return;
+      datetime bar0 = iTime(_Symbol, PERIOD_CURRENT, 0);
+      if(bar0 > 0 && bar0 != g_lastSma35Bar)
+      {
+         g_lastSma35Bar = bar0;
+         if(emaBuy && !geomBuy)
+            Print("SMA 5: Buy Limit skip — SMA5 harus di atas middle band (SL). SMA5=",
+                  DoubleToString(entry, _Digits), " mid=", DoubleToString(sl, _Digits));
+         else if(emaSell && !geomSell)
+            Print("SMA 5: Sell Limit skip — SMA5 harus di bawah middle band (SL). SMA5=",
+                  DoubleToString(entry, _Digits), " mid=", DoubleToString(sl, _Digits));
+         else if(!emaBuy)
+            Print("SMA 5: Buy skip — ", emaReason);
+         else
+            Print("SMA 5: skip geometri SL/TP");
+      }
+      return;
    }
-   else
+
+   if(wantBuy)  PlaceOrUpdateSma5Pending(true,  entry, sl, tp, minDist);
+   if(wantSell) PlaceOrUpdateSma5Pending(false, entry, sl, tp, minDist);
+}
+
+void PlaceOrUpdateSma5Pending(const bool isBuy, const double entry, const double sl, const double tp, const double minDist)
+{
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   bool useStop = isBuy ? (ask < entry) : (bid > entry);
+   double mkt = isBuy ? ask : bid;
+   if(MathAbs(mkt - entry) < minDist) return;
+
+   string cmt = isBuy ? "SMA5 Buy" : "SMA5 Sell";
+   ulong existing = FindBbPendingTag(cmt);
+   if(existing > 0 && OrderSelect(existing))
    {
-      if(sl <= entry || tp >= entry || tp <= 0.0) return;
-      if((sl - entry) < minDist || (entry - tp) < minDist) return;
+      long otype = OrderGetInteger(ORDER_TYPE);
+      bool isStop = (otype == ORDER_TYPE_BUY_STOP || otype == ORDER_TYPE_SELL_STOP);
+      if(isStop != useStop)
+      {
+         trade.OrderDelete(existing);
+         existing = 0;
+      }
+      else
+      {
+         double op  = OrderGetDouble(ORDER_PRICE_OPEN);
+         double osl = OrderGetDouble(ORDER_SL);
+         double otp = OrderGetDouble(ORDER_TP);
+         if(MathAbs(op - entry) < _Point && MathAbs(osl - sl) < _Point && MathAbs(otp - tp) < _Point)
+            return;
+         if(trade.OrderModify(existing, entry, sl, tp, ORDER_TIME_GTC, 0))
+            return;
+         return;
+      }
    }
+
+   if(HasBbPositionTag(cmt, isBuy)) return;
 
    string blockReason = "";
    if(IsTradingBlocked(blockReason, 1)) return;
-   if(isBuy && !EmaFilterAllowsEntry(true, blockReason)) return;
-   if(!isBuy && !EmaFilterAllowsEntry(false, blockReason)) return;
 
    ENUM_ORDER_TYPE ot = isBuy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    double lot = GetResolvedLot(ot, entry, sl);
    if(lot <= 0.0) return;
 
-   bool ok = isBuy
-      ? trade.Buy(lot, _Symbol, 0, sl, tp, "SMA5 Buy")
-      : trade.Sell(lot, _Symbol, 0, sl, tp, "SMA5 Sell");
-   if(ok)
-   {
-      g_lastSma35Bar = bar0;
-      Print("SMA 5 ", (isBuy ? "Buy" : "Sell"),
-            ": Lot=", lot, " SL=", sl, " TP=", tp,
-            " | sentuh SMA5=", DoubleToString(sma5[0], _Digits));
-   }
+   bool ok = false;
+   if(isBuy)
+      ok = useStop ? trade.BuyStop(lot, entry, _Symbol, sl, tp, ORDER_TIME_GTC, 0, cmt)
+                   : trade.BuyLimit(lot, entry, _Symbol, sl, tp, ORDER_TIME_GTC, 0, cmt);
    else
-      Print("SMA 5 ", (isBuy ? "Buy" : "Sell"), " gagal: ", trade.ResultRetcodeDescription());
+      ok = useStop ? trade.SellStop(lot, entry, _Symbol, sl, tp, ORDER_TIME_GTC, 0, cmt)
+                   : trade.SellLimit(lot, entry, _Symbol, sl, tp, ORDER_TIME_GTC, 0, cmt);
+
+   if(ok)
+      Print(cmt, " pending ", (useStop ? "Stop" : "Limit"),
+            " @ SMA5=", entry, " SL mid=", sl, " TP 1:2=", tp, " Lot=", lot);
+   else
+      Print(cmt, " gagal: ", trade.ResultRetcodeDescription());
 }
 
 string BbComment(const bool isBuy) { return isBuy ? "BB Buy" : "BB Sell"; }
@@ -2278,7 +2319,8 @@ void ManagePendingOrders()
       long type = OrderGetInteger(ORDER_TYPE);
       if(!IsBuyPendingType(type) && !IsSellPendingType(type)) continue;
       string cmt = OrderGetString(ORDER_COMMENT);
-      if(cmt == "BB Buy" || cmt == "BB Sell" || cmt == "BB Lo Buy" || cmt == "BB Hi Sell") continue;
+      if(cmt == "BB Buy" || cmt == "BB Sell" || cmt == "BB Lo Buy" || cmt == "BB Hi Sell"
+         || cmt == "SMA5 Buy" || cmt == "SMA5 Sell") continue;
 
       datetime setup = (datetime)OrderGetInteger(ORDER_TIME_SETUP);
       if(setup <= 0 || now < setup + expireSec) continue;
