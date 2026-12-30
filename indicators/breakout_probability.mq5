@@ -26,7 +26,7 @@
 //+------------------------------------------------------------------+
 #property copyright "Original © Zeiierman - CC BY-NC-SA 4.0"
 #property link      "https://creativecommons.org/licenses/by-nc-sa/4.0/"
-#property version   "1.80"
+#property version   "1.90"
 #property indicator_chart_window
 #property indicator_plots 0
 
@@ -35,6 +35,14 @@ enum ENUM_BOP_FILTER
   {
    BOP_FILTER_PATTERN,   // Engulfing + Reversal (doji no trade)
    BOP_FILTER_EMA        // Filter EMA
+  };
+
+enum ENUM_BOP_CORNER
+  {
+   BOP_LEFT_UPPER,    // Kiri atas
+   BOP_LEFT_LOWER,    // Kiri bawah
+   BOP_RIGHT_UPPER,   // Kanan atas
+   BOP_RIGHT_LOWER    // Kanan bawah
   };
 
 #define PREFIX     "BOP_"
@@ -49,6 +57,7 @@ input bool   InpHideZero    = true;     // Disable 0.00%
 input bool   InpShowPanel   = true;     // Show Statistic Panel
 input bool   InpPanelDark   = true;     // Panel tema gelap (false = terang)
 input bool   InpPanelCompact = true;    // Panel ringkas (persentase + sinyal)
+input ENUM_BOP_CORNER InpPanelCorner = BOP_LEFT_LOWER; // Posisi panel
 input int    InpHistoryBars = 5000;     // Jumlah candle historis (0 = semua)
 
 input group "Simulasi Trading"
@@ -104,6 +113,14 @@ datetime g_alertBar   = 0;
 int      g_lines      = MAX_LEVELS;
 int      g_emaHandle  = INVALID_HANDLE;
 
+//--- posisi panel dan data terakhir, untuk digambar ulang saat chart diubah
+int      g_panelBaseX = 0;
+int      g_panelOffY  = 0;
+bool     g_panelReady = false;
+bool     g_green      = false;
+int      g_pattern    = 0;
+string   g_signal     = " ";
+
 //+------------------------------------------------------------------+
 int OnInit()
   {
@@ -118,6 +135,7 @@ int OnInit()
    ZeroMemory(g_stats);
    g_lastClosed = 0;
    g_alertBar   = 0;
+   g_panelReady = false;
 
    if(InpChartShift)
       ChartSetInteger(0, CHART_SHIFT, true);
@@ -486,6 +504,20 @@ int DrawLevels(const Stats &s, const bool green,
 //+------------------------------------------------------------------+
 //| Panel statistik di kanan atas                                    |
 //+------------------------------------------------------------------+
+void PlacePanel(const int width, const int height,
+                const int right, const int top, const int margin)
+  {
+   int chartW = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
+   int chartH = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   bool isRight = (InpPanelCorner == BOP_RIGHT_UPPER || InpPanelCorner == BOP_RIGHT_LOWER);
+   bool isLower = (InpPanelCorner == BOP_LEFT_LOWER  || InpPanelCorner == BOP_RIGHT_LOWER);
+
+   int x = isRight ? (int)MathMax(0, chartW - width - margin) : margin;
+   int y = isLower ? (int)MathMax(0, chartH - height - margin) : top;
+   g_panelBaseX = x + right + width;
+   g_panelOffY  = y - top;
+  }
+
 void PanelRect(const string id, const int xRight, const int y,
                const int w, const int h, const color bg, const color border)
   {
@@ -493,12 +525,12 @@ void PanelRect(const string id, const int xRight, const int y,
    if(ObjectFind(0, name) < 0)
      {
       ObjectCreate(0, name, OBJ_RECTANGLE_LABEL, 0, 0, 0);
-      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
       ObjectSetInteger(0, name, OBJPROP_BORDER_TYPE, BORDER_FLAT);
       SetCommon(name);
      }
-   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, xRight + w);
-   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, g_panelBaseX - xRight - w);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y + g_panelOffY);
    ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
    ObjectSetInteger(0, name, OBJPROP_YSIZE, h);
    ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
@@ -513,14 +545,14 @@ void PanelText(const string id, const int xRight, const int y,
    if(ObjectFind(0, name) < 0)
      {
       ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
-      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+      ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
       ObjectSetInteger(0, name, OBJPROP_FONTSIZE, FONT_SIZE);
       SetCommon(name);
      }
    ObjectSetString(0, name, OBJPROP_FONT, bold ? FONT_BOLD : FONT_TEXT);
    ObjectSetInteger(0, name, OBJPROP_ANCHOR, anchor);
-   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, xRight);
-   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, g_panelBaseX - xRight);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y + g_panelOffY);
    ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
    ObjectSetString(0, name, OBJPROP_TEXT, text);
    ObjectSetString(0, name, OBJPROP_TOOLTIP, tip);
@@ -551,6 +583,7 @@ void DrawCompactPanel(const double highPct, const double lowPct,
    int xLabel = right + width - pad;
    int xValue = right + pad;
 
+   PlacePanel(width, 3 * rowH + 2 * pad, right, top, right);
    PanelRect("PANEL", right, top, width, 3 * rowH + 2 * pad, cBg, cLine);
 
    int    y   = top + pad;
@@ -605,6 +638,7 @@ void DrawPanel(const Stats &s, const string signal, const int signalDir)
    int rows   = InpShowTrade ? 15 : 3;
    int height = rows * rowH + 2 * pad + (InpShowTrade ? 2 * pad : 0);
 
+   PlacePanel(width, height, right, top, right);
    PanelRect("PANEL", right, top, width, height, cBg, cLine);
 
 //--- ringkasan level
@@ -749,6 +783,33 @@ void SendBarAlert(const Stats &s, const bool green,
   }
 
 //+------------------------------------------------------------------+
+void RenderPanel()
+  {
+   if(InpPanelCompact)
+     {
+      int base = g_green ? 0 : 2;
+      DrawCompactPanel(Pct(g_stats, 0, base), Pct(g_stats, 0, base + 1),
+                       g_signal, g_pattern);
+     }
+   else
+      DrawPanel(g_stats, InpFilterMode == BOP_FILTER_PATTERN ? g_signal : " ",
+                g_pattern);
+  }
+
+//+------------------------------------------------------------------+
+//| Posisi panel mengikuti ukuran chart, tanpa menunggu tick         |
+//+------------------------------------------------------------------+
+void OnChartEvent(const int id, const long &lparam,
+                  const double &dparam, const string &sparam)
+  {
+   if(id == CHARTEVENT_CHART_CHANGE && g_panelReady)
+     {
+      RenderPanel();
+      ChartRedraw();
+     }
+  }
+
+//+------------------------------------------------------------------+
 int OnCalculate(const int rates_total,
                 const int prev_calculated,
                 const datetime &time[],
@@ -805,19 +866,13 @@ int OnCalculate(const int rates_total,
    if(InpShowPanel)
      {
       string name;
-      int    pattern = PatternDir(last - 1, open, high, low, close, name);
-      string signal  = pattern > 0 ? "Sinyal: BUY (" + name + ")" :
-                       pattern < 0 ? "Sinyal: SELL (" + name + ")" :
-                       "Sinyal: NO TRADE (" + name + ")";
-      if(InpPanelCompact)
-        {
-         int base = green ? 0 : 2;
-         DrawCompactPanel(Pct(g_stats, 0, base), Pct(g_stats, 0, base + 1),
-                          signal, pattern);
-        }
-      else
-         DrawPanel(g_stats, InpFilterMode == BOP_FILTER_PATTERN ? signal : " ",
-                   pattern);
+      g_green   = green;
+      g_pattern = PatternDir(last - 1, open, high, low, close, name);
+      g_signal  = g_pattern > 0 ? "Sinyal: BUY (" + name + ")" :
+                  g_pattern < 0 ? "Sinyal: SELL (" + name + ")" :
+                  "Sinyal: NO TRADE (" + name + ")";
+      g_panelReady = true;
+      RenderPanel();
      }
 
 //--- alert sekali per candle baru, tidak saat indikator baru dipasang
