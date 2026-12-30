@@ -18,12 +18,14 @@
 //|  - spread dihitung, komisi & swap tidak                          |
 //|  - satu posisi dalam satu waktu                                  |
 //|  - SL dan TP tersentuh di candle yang sama dianggap SL           |
-//|  - simulasi kedua: limit order di 50% range candle sebelumnya;   |
+//|  - limit order di retracement 50% dan 61.8% candle sebelumnya;   |
 //|    di candle entry, TP hanya dihitung jika close melewatinya     |
+//|  - pembanding berfilter EMA: buy hanya jika close sebelumnya di  |
+//|    atas EMA, sell hanya jika di bawahnya                         |
 //+------------------------------------------------------------------+
 #property copyright "Original © Zeiierman - CC BY-NC-SA 4.0"
 #property link      "https://creativecommons.org/licenses/by-nc-sa/4.0/"
-#property version   "1.40"
+#property version   "1.60"
 #property indicator_chart_window
 #property indicator_plots 0
 
@@ -34,8 +36,8 @@
 #define FONT_SIZE  9
 
 input group "Settings"
-input double InpPerc        = 1.0;      // Percentage Step (%)
-input int    InpLines       = 5;        // Number of Lines (1-5)
+input double InpPerc        = 0.05;      // Percentage Step (%)
+input int    InpLines       = 3;        // Number of Lines (1-5)
 input bool   InpHideZero    = true;     // Disable 0.00%
 input bool   InpShowPanel   = true;     // Show Statistic Panel
 input bool   InpPanelDark   = true;     // Panel tema gelap (false = terang)
@@ -45,6 +47,7 @@ input group "Simulasi Trading"
 input bool   InpShowTrade   = true;     // Tampilkan win rate trading
 input double InpRR          = 1.0;      // TP = RR x jarak SL
 input int    InpSpreadPts   = -1;       // Spread dalam point (-1 = dari data historis)
+input int    InpEmaPeriod   = 200;      // Periode EMA untuk filter pembanding
 
 input group "Tampilan"
 input color  InpUpColor     = clrGreen; // Warna level atas
@@ -80,20 +83,25 @@ struct Stats
    int    redCount;
    int    wins;
    int    losses;
-   Sim    stopSim;              // stop order di high/low
-   Sim    limitSim;             // limit order di tengah candle
+   // 0-2 tanpa filter, 3-5 dengan filter EMA; urutan: stop, 50%, 61.8%
+   Sim    sim[6];
   };
 
 Stats    g_stats;            // hanya berisi candle yang sudah close
 datetime g_lastClosed = 0;   // candle close terakhir yang sudah dihitung
 datetime g_alertBar   = 0;
 int      g_lines      = MAX_LEVELS;
+int      g_emaHandle  = INVALID_HANDLE;
 
 //+------------------------------------------------------------------+
 int OnInit()
   {
-   if(InpPerc < 0 || InpRR <= 0)
+   if(InpPerc < 0 || InpRR <= 0 || InpEmaPeriod < 1)
       return(INIT_PARAMETERS_INCORRECT);
+
+   g_emaHandle = iMA(_Symbol, _Period, InpEmaPeriod, 0, MODE_EMA, PRICE_CLOSE);
+   if(g_emaHandle == INVALID_HANDLE)
+      return(INIT_FAILED);
 
    g_lines = (int)MathMax(1, MathMin(MAX_LEVELS, InpLines));
    ZeroMemory(g_stats);
@@ -110,6 +118,7 @@ int OnInit()
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
   {
+   IndicatorRelease(g_emaHandle);
    ObjectsDeleteAll(0, PREFIX);
    ChartRedraw();
   }
@@ -200,11 +209,12 @@ void SimulateStop(Sim &t, const int dir, const double openPx,
   }
 
 //+------------------------------------------------------------------+
-//| Limit order di tengah candle sebelumnya                          |
+//| Limit order di retracement candle sebelumnya (0.5 = tengah)      |
 //+------------------------------------------------------------------+
 void SimulateLimit(Sim &t, const int dir, const double openPx,
                    const double highPx, const double lowPx, const double closePx,
-                   const double prevHigh, const double prevLow, const double spr)
+                   const double prevHigh, const double prevLow, const double spr,
+                   const double retrace)
   {
    if(t.posDir != 0)
      {
@@ -214,7 +224,8 @@ void SimulateLimit(Sim &t, const int dir, const double openPx,
    if(dir == 0 || prevHigh <= prevLow)
       return;
 
-   double entry = (prevHigh + prevLow) / 2.0;
+   double range = prevHigh - prevLow;
+   double entry = (dir > 0) ? prevHigh - retrace * range : prevLow + retrace * range;
    double sl    = (dir > 0) ? prevLow : prevHigh;
 
    // harga open sudah melewati level: limit order tidak bisa dipasang
@@ -235,7 +246,7 @@ void SimulateLimit(Sim &t, const int dir, const double openPx,
 void ProcessBar(Stats &s, const int i,
                 const double &open[], const double &high[],
                 const double &low[], const double &close[],
-                const int &spread[])
+                const int &spread[], const double emaPrev)
   {
    bool green = close[i - 1] > open[i - 1];
    bool red   = close[i - 1] < open[i - 1];
@@ -254,9 +265,25 @@ void ProcessBar(Stats &s, const int i,
      }
 
    double spr = (InpSpreadPts >= 0 ? InpSpreadPts : spread[i]) * _Point;
-   SimulateStop(s.stopSim, dir, open[i], high[i], low[i], high[i - 1], low[i - 1], spr);
-   SimulateLimit(s.limitSim, dir, open[i], high[i], low[i], close[i],
-                 high[i - 1], low[i - 1], spr);
+   int dirEma = 0;
+   if(i > InpEmaPeriod)   // EMA belum matang di awal data
+     {
+      if(dir > 0 && close[i - 1] > emaPrev)
+         dirEma = 1;
+      if(dir < 0 && close[i - 1] < emaPrev)
+         dirEma = -1;
+     }
+
+   for(int f = 0; f < 2; f++)
+     {
+      int d = (f == 0) ? dir : dirEma;
+      SimulateStop(s.sim[f * 3], d, open[i], high[i], low[i],
+                   high[i - 1], low[i - 1], spr);
+      SimulateLimit(s.sim[f * 3 + 1], d, open[i], high[i], low[i], close[i],
+                    high[i - 1], low[i - 1], spr, 0.5);
+      SimulateLimit(s.sim[f * 3 + 2], d, open[i], high[i], low[i], close[i],
+                    high[i - 1], low[i - 1], spr, 0.618);
+     }
 
 //--- baru statistik diperbarui (doji tidak masuk kelompok mana pun)
    if(!green && !red)
@@ -464,7 +491,7 @@ void DrawPanel(const Stats &s)
    TextSetFont(FONT_BOLD, -FONT_SIZE * 10);
    TextGetSize("BREAKOUT PROBABILITY", tw, th);
    int titleW = (int)tw;
-   TextGetSize("Menang / Kalah", tw, th);
+   TextGetSize("Filter EMA 200", tw, th);
    int labelW = (int)tw;
    TextGetSize("0000/0000", tw, th);
    int colW   = (int)tw;
@@ -472,14 +499,13 @@ void DrawPanel(const Stats &s)
    int pad    = (int)th;
    int rowH   = (int)MathRound(th * 1.5);
    int gap    = (int)th;
-   int width  = (int)MathMax(labelW + 2 * (gap + colW), titleW) + 2 * pad;
+   int width  = (int)MathMax(labelW + 3 * (gap + colW), titleW) + 2 * pad;
    int right  = (int)th / 2;                  // jarak dari tepi kanan chart
    int top    = (int)th * 2;                  // di bawah nama EA
    int xLabel = right + width - pad;          // tepi kiri isi panel
-   int xLimit = right + pad;                  // tepi kanan kolom Limit
-   int xStop  = xLimit + colW + gap;          // tepi kanan kolom Stop
-   int rows   = InpShowTrade ? 9 : 3;
-   int height = rows * rowH + 2 * pad + (InpShowTrade ? pad : 0);
+   int xEdge  = right + pad;                  // tepi kanan isi panel
+   int rows   = InpShowTrade ? 14 : 3;
+   int height = rows * rowH + 2 * pad + (InpShowTrade ? 2 * pad : 0);
 
    PanelRect("PANEL", right, top, width, height, cBg, cLine);
 
@@ -491,52 +517,62 @@ void DrawPanel(const Stats &s)
    y += rowH;
    PanelText("L1", xLabel, y, "Profitability", cMuted, "Win/Loss ratio",
              ANCHOR_LEFT_UPPER);
-   PanelText("V1", xLimit, y, Percent(s.wins, total), cText, "Win/Loss ratio",
+   PanelText("V1", xEdge, y, Percent(s.wins, total), cText, "Win/Loss ratio",
              ANCHOR_RIGHT_UPPER, true);
    y += rowH;
    string tip = "Level pertama tersentuh / gagal tersentuh";
    PanelText("L2", xLabel, y, "Win / Loss", cMuted, tip, ANCHOR_LEFT_UPPER);
-   PanelText("V2", xLimit, y,
+   PanelText("V2", xEdge, y,
              IntegerToString(s.wins) + " / " + IntegerToString(s.losses),
              cText, tip, ANCHOR_RIGHT_UPPER);
 
    if(!InpShowTrade)
       return;
 
-//--- tabel simulasi: Stop vs Limit
-   y += rowH + pad / 2;
-   PanelRect("SEP", right + pad, y, width - 2 * pad, 1, cLine, cLine);
-   y += pad / 2;
-
-   string tipStop  = "Entry stop di high/low candle sebelumnya";
-   string tipLimit = "Entry limit di 50% candle sebelumnya";
-   PanelText("H0", xLabel, y, "Simulasi", cMuted, "", ANCHOR_LEFT_UPPER);
-   PanelText("H1", xStop, y, "STOP", cMuted, tipStop, ANCHOR_RIGHT_UPPER, true);
-   PanelText("H2", xLimit, y, "LIMIT", cMuted, tipLimit, ANCHOR_RIGHT_UPPER, true);
-
-   string labels[4] = {"Trade", "Menang / Kalah", "Win rate", "Net (R)"};
+//--- tabel simulasi: tanpa filter vs filter EMA
    double breakEven = 100.0 / (1.0 + InpRR);
+   string cols[3] = {"STOP", "L 50%", "L 61.8%"};
+   string tips[3] = {"Entry stop di high/low candle sebelumnya",
+                     "Entry limit di retracement 50% candle sebelumnya",
+                     "Entry limit di retracement 61.8% candle sebelumnya"};
+   string labels[4] = {"Trade", "Win rate", "Net (R)", "R / trade"};
+   int    xCol[3];
+   xCol[2] = xEdge;
+   xCol[1] = xCol[2] + colW + gap;
+   xCol[0] = xCol[1] + colW + gap;
+   y += rowH;
 
-   for(int i = 0; i < 4; i++)
+   for(int f = 0; f < 2; f++)
      {
-      y += rowH;
-      string id = IntegerToString(i);
-      PanelText("T" + id, xLabel, y, labels[i], cMuted, "", ANCHOR_LEFT_UPPER);
+      string fid = IntegerToString(f);
+      PanelRect("SEP" + fid, right + pad, y + pad / 2,
+                width - 2 * pad, 1, cLine, cLine);
+      y += pad;
+      PanelText("H" + fid, xLabel, y,
+                f == 0 ? "Tanpa filter" : "Filter EMA " + IntegerToString(InpEmaPeriod),
+                cText, "", ANCHOR_LEFT_UPPER, true);
+      for(int c = 0; c < 3; c++)
+         PanelText("H" + fid + IntegerToString(c), xCol[c], y, cols[c],
+                   cMuted, tips[c], ANCHOR_RIGHT_UPPER, true);
 
-      for(int c = 0; c < 2; c++)
+      for(int i = 0; i < 4; i++)
         {
-         Sim sim = (c == 0) ? s.stopSim : s.limitSim;
-         int n   = sim.wins + sim.losses;
-         string value;
-         color  clr = cText;
+         y += rowH;
+         string id = fid + IntegerToString(i);
+         PanelText("T" + id, xLabel, y, labels[i], cMuted, "", ANCHOR_LEFT_UPPER);
 
-         if(i == 0)
-            value = IntegerToString(n);
-         else
-            if(i == 1)
-               value = IntegerToString(sim.wins) + "/" + IntegerToString(sim.losses);
+         for(int c = 0; c < 3; c++)
+           {
+            Sim    sim = s.sim[f * 3 + c];
+            int    n   = sim.wins + sim.losses;
+            double avg = n > 0 ? sim.netR / n : 0.0;
+            string value;
+            color  clr = cText;
+
+            if(i == 0)
+               value = IntegerToString(n);
             else
-               if(i == 2)
+               if(i == 1)
                  {
                   value = Percent(sim.wins, n);
                   if(n > 0)
@@ -544,22 +580,41 @@ void DrawPanel(const Stats &s)
                  }
                else
                  {
-                  value = (sim.netR > 0 ? "+" : "") + DoubleToString(sim.netR, 1);
-                  if(sim.netR != 0)
-                     clr = sim.netR > 0 ? cUp : cDown;
+                  double v = (i == 2) ? sim.netR : avg;
+                  value = (v > 0 ? "+" : "") + DoubleToString(v, i == 2 ? 1 : 3);
+                  if(v != 0)
+                     clr = v > 0 ? cUp : cDown;
                  }
 
-         PanelText("C" + IntegerToString(c) + id, c == 0 ? xStop : xLimit, y,
-                   value, clr, c == 0 ? tipStop : tipLimit,
-                   ANCHOR_RIGHT_UPPER, i >= 2);
+            PanelText("C" + id + IntegerToString(c), xCol[c], y, value, clr,
+                      "Menang " + IntegerToString(sim.wins) + " / kalah " +
+                      IntegerToString(sim.losses), ANCHOR_RIGHT_UPPER, i == 2);
+           }
         }
+      y += rowH;
      }
 
-   y += rowH;
    PanelText("FOOT", xLabel, y,
              "RR " + DoubleToString(InpRR, 1) + "  |  impas " +
              DoubleToString(breakEven, 1) + "%",
              cMuted, "1 R = risiko satu posisi", ANCHOR_LEFT_UPPER);
+  }
+
+//+------------------------------------------------------------------+
+//| Catat perbandingan ke tab Experts                                |
+//+------------------------------------------------------------------+
+void LogSummary(const Stats &s, const int bars)
+  {
+   string names[3] = {"STOP", "LIMIT50", "LIMIT61.8"};
+   for(int i = 0; i < 6; i++)
+     {
+      Sim sim = s.sim[i];
+      int n   = sim.wins + sim.losses;
+      PrintFormat("BOP %s %s bars=%d %s %s trade=%d winrate=%.1f netR=%.1f",
+                  _Symbol, EnumToString(_Period), bars,
+                  i < 3 ? "tanpaFilter" : "ema" + IntegerToString(InpEmaPeriod),
+                  names[i % 3], n, n > 0 ? 100.0 * sim.wins / n : 0.0, sim.netR);
+     }
   }
 
 //+------------------------------------------------------------------+
@@ -616,8 +671,20 @@ int OnCalculate(const int rates_total,
    int start = last;
    while(start > first && time[start - 1] > g_lastClosed)
       start--;
-   for(int i = start; i < last; i++)
-      ProcessBar(g_stats, i, open, high, low, close, spread);
+   if(start < last)
+     {
+      // ema[j] = EMA candle ke-(start - 1 + j)
+      double ema[];
+      int count = last - start + 1;
+      if(BarsCalculated(g_emaHandle) < rates_total ||
+         CopyBuffer(g_emaHandle, 0, 1, count, ema) != count)
+         return(prev_calculated);   // data EMA belum siap, coba di tick berikutnya
+
+      for(int i = start; i < last; i++)
+         ProcessBar(g_stats, i, open, high, low, close, spread, ema[i - start]);
+      if(prev_calculated == 0)
+         LogSummary(g_stats, last - first);
+     }
    g_lastClosed = time[last - 1];
 
 //--- level dan jaraknya tetap selama candle berjalan
