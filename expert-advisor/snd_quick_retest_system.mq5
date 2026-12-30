@@ -1371,13 +1371,6 @@ double GetResolvedLot(ENUM_ORDER_TYPE orderType, double entry, double sl)
    double riskPct = GetInputValue("InpLot");
    if(riskPct <= 0.0) riskPct = (InpRiskPerSetup > 0.0) ? InpRiskPerSetup : 0.12;
 
-   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
-   if(riskPct > 1.0)
-   {
-      Print("Risk ", DoubleToString(riskPct, 2), "% > 1%. Memakai lot terkecil ", minLot);
-      return NormalizeLot(minLot);
-   }
-
    return CalcLotPerSetup(orderType, entry, sl, riskPct);
 }
 
