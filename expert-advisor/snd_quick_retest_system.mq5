@@ -98,6 +98,7 @@ datetime g_blockShowUntil = 0;
 int g_emaFastHandle = INVALID_HANDLE;
 int g_emaSlowHandle = INVALID_HANDLE;
 int g_sma5Handle = INVALID_HANDLE;
+int g_ema9Handle = INVALID_HANDLE;
 int g_bbHandle = INVALID_HANDLE;
 // Di bagian atas (ubah variabel global menjadi tanpa nilai instan dahulu)
 string PREF;
@@ -111,6 +112,7 @@ bool IsAutoDBD = false;
 bool IsAutoDBR = false;
 bool IsAutoRBD = false;
 bool IsSma35 = false;
+bool IsEma9 = false;
 bool IsEma50 = false;
 bool IsEma100 = false;
 bool IsBbBuy = false;
@@ -118,6 +120,7 @@ bool IsBbSell = false;
 bool IsBbLoBuy = false;
 bool IsBbHiSell = false;
 datetime g_lastSma35Bar = 0;
+datetime g_lastEma9Bar = 0;
 datetime g_lastEma50Bar = 0;
 datetime g_lastEma100Bar = 0;
 datetime g_lastAutoZoneBar = 0;
@@ -243,6 +246,7 @@ void   ManageMaLevelPending(const bool enabled, const int entryH, const int slH,
 void   PlaceOrUpdateMaPending(const bool isBuy, const double entry, const double sl, const double tp, const double minDist, const string cmt);
 void   ApplySma35UI();
 void   ActionToggleSma35();
+void   ActionToggleEma9();
 void   ApplyEmaLevelUI();
 void   ActionToggleEma50();
 void   ActionToggleEma100();
@@ -320,10 +324,16 @@ int OnInit()
       }
    }
    g_sma5Handle = iMA(_Symbol, PERIOD_CURRENT, 5, 0, MODE_SMA, PRICE_CLOSE);
+   g_ema9Handle = iMA(_Symbol, PERIOD_CURRENT, 9, 0, MODE_EMA, PRICE_CLOSE);
    g_bbHandle   = iBands(_Symbol, PERIOD_CURRENT, 20, 0, 2.0, PRICE_CLOSE);
    if(g_sma5Handle == INVALID_HANDLE)
    {
       Print("Gagal membuat handle SMA 5");
+      return INIT_FAILED;
+   }
+   if(g_ema9Handle == INVALID_HANDLE)
+   {
+      Print("Gagal membuat handle EMA 9");
       return INIT_FAILED;
    }
    if(g_bbHandle == INVALID_HANDLE)
@@ -353,6 +363,7 @@ void OnDeinit(const int reason)
    if(g_emaFastHandle != INVALID_HANDLE) IndicatorRelease(g_emaFastHandle);
    if(g_emaSlowHandle != INVALID_HANDLE) IndicatorRelease(g_emaSlowHandle);
    if(g_sma5Handle != INVALID_HANDLE) IndicatorRelease(g_sma5Handle);
+   if(g_ema9Handle != INVALID_HANDLE) IndicatorRelease(g_ema9Handle);
    if(g_bbHandle != INVALID_HANDLE) IndicatorRelease(g_bbHandle);
    for(int i = 0; i < 4; i++)
       if(g_cutEmaHandle[i] != INVALID_HANDLE) IndicatorRelease(g_cutEmaHandle[i]);
@@ -369,6 +380,7 @@ void OnTick() {
    ManageTpCutProfit();
    CheckLossCooldown();
    ManageSma35Entry();
+   ManageMaLevelPending(IsEma9,   g_ema9Handle,      g_cutEmaHandle[0], "EMA9 Buy",   "EMA9 Sell",   "EMA 9",   "EMA 20",  g_lastEma9Bar);
    ManageMaLevelPending(IsEma50,  g_cutEmaHandle[1], g_cutEmaHandle[2], "EMA50 Buy",  "EMA50 Sell",  "EMA 50",  "EMA 100", g_lastEma50Bar);
    ManageMaLevelPending(IsEma100, g_cutEmaHandle[2], g_cutEmaHandle[3], "EMA100 Buy", "EMA100 Sell", "EMA 100", "EMA 200", g_lastEma100Bar);
    ManageBbBandOrders();
@@ -656,8 +668,26 @@ void ActionToggleSma35()
    ApplySma35UI();
    Print("SMA 5 pending: ", IsSma35 ? "ON" : "OFF");
 }
+void ActionToggleEma9()
+{
+   IsEma9 = !IsEma9;
+   if(!IsEma9)
+   {
+      g_lastEma9Bar = 0;
+      DeleteBbPendingsTag("EMA9 Buy");
+      DeleteBbPendingsTag("EMA9 Sell");
+   }
+   ApplyEmaLevelUI();
+   Print("EMA 9 / SL 20 pending: ", IsEma9 ? "ON" : "OFF");
+}
 void ApplyEmaLevelUI()
 {
+   if(ObjectFind(0, PREF+"BtnEma9") >= 0)
+   {
+      ObjectSetString(0, PREF+"BtnEma9", OBJPROP_TEXT, IsEma9 ? "EMA 9: ON [G]" : "EMA 9: OFF [G]");
+      ObjectSetInteger(0, PREF+"BtnEma9", OBJPROP_BGCOLOR, IsEma9 ? clrGreen : clrGray);
+      ObjectSetInteger(0, PREF+"BtnEma9", OBJPROP_COLOR, IsEma9 ? clrWhite : clrBlack);
+   }
    if(ObjectFind(0, PREF+"BtnEma50") >= 0)
    {
       ObjectSetString(0, PREF+"BtnEma50", OBJPROP_TEXT, IsEma50 ? "EMA 50: ON [E]" : "EMA 50: OFF [E]");
@@ -824,6 +854,7 @@ void HandleHotkey(const long key)
    else if(key == 51) ActionToggleAuto(3);   // 3 DBR
    else if(key == 52) ActionToggleAuto(4);   // 4 RBD
    else if(key == 53) ActionToggleSma35();   // 5 SMA 5
+   else if(key == 71) ActionToggleEma9();    // G EMA 9 / SL 20
    else if(key == 69) ActionToggleEma50();   // E EMA 50 / SL 100
    else if(key == 70) ActionToggleEma100();  // F EMA 100 / SL 200
    else if(key == 54) ActionToggleBbBuy();   // 6 BB Buy
@@ -904,6 +935,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       else if(sparam == PREF+"BtnAutoDBR") { ActionToggleAuto(3); ObjectSetInteger(0, PREF+"BtnAutoDBR", OBJPROP_STATE, false); }
       else if(sparam == PREF+"BtnAutoRBD") { ActionToggleAuto(4); ObjectSetInteger(0, PREF+"BtnAutoRBD", OBJPROP_STATE, false); }
       else if(sparam == PREF+"BtnSma35") { ActionToggleSma35(); ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_STATE, false); }
+      else if(sparam == PREF+"BtnEma9") { ActionToggleEma9(); ObjectSetInteger(0, PREF+"BtnEma9", OBJPROP_STATE, false); }
       else if(sparam == PREF+"BtnEma50") { ActionToggleEma50(); ObjectSetInteger(0, PREF+"BtnEma50", OBJPROP_STATE, false); }
       else if(sparam == PREF+"BtnEma100") { ActionToggleEma100(); ObjectSetInteger(0, PREF+"BtnEma100", OBJPROP_STATE, false); }
       else if(sparam == PREF+"BtnBbBuy") { ActionToggleBbBuy(); ObjectSetInteger(0, PREF+"BtnBbBuy", OBJPROP_STATE, false); }
@@ -2383,6 +2415,7 @@ void ManagePendingOrders()
       string cmt = OrderGetString(ORDER_COMMENT);
       if(cmt == "BB Buy" || cmt == "BB Sell" || cmt == "BB Lo Buy" || cmt == "BB Hi Sell"
          || cmt == "SMA5 Buy" || cmt == "SMA5 Sell"
+         || cmt == "EMA9 Buy" || cmt == "EMA9 Sell"
          || cmt == "EMA50 Buy" || cmt == "EMA50 Sell"
          || cmt == "EMA100 Buy" || cmt == "EMA100 Sell") continue;
 
@@ -2887,7 +2920,8 @@ void CreateDashboard() {
    CreateButton("BtnAutoDBD", 270, g_yAuto1, 230, g_btnH, "DBD: OFF [2]", clrGray, clrBlack);
    CreateButton("BtnAutoDBR", 20, g_yAuto2, 230, g_btnH, "DBR: OFF [3]", clrGray, clrBlack);
    CreateButton("BtnAutoRBD", 270, g_yAuto2, 230, g_btnH, "RBD: OFF [4]", clrGray, clrBlack);
-   CreateButton("BtnSma35", 20, g_ySma35, PANEL_W-40, g_btnH, "SMA 5: OFF [5]", clrGray, clrBlack);
+   CreateButton("BtnSma35", 20, g_ySma35, 230, g_btnH, "SMA 5: OFF [5]", clrGray, clrBlack);
+   CreateButton("BtnEma9", 270, g_ySma35, 230, g_btnH, "EMA 9: OFF [G]", clrGray, clrBlack);
    CreateButton("BtnBbBuy", 20, g_yBb, 230, g_btnH, "BB Buy: OFF [6]", clrGray, clrBlack);
    CreateButton("BtnBbSell", 270, g_yBb, 230, g_btnH, "BB Sell: OFF [7]", clrGray, clrBlack);
    CreateButton("BtnBbLoBuy", 20, g_yBbOuter, 230, g_btnH, "BB Lo Buy: OFF [8]", clrGray, clrBlack);
@@ -2915,6 +2949,7 @@ void CreateDashboard() {
    ObjectSetInteger(0, PREF+"BtnAutoDBR", OBJPROP_ZORDER, 10);
    ObjectSetInteger(0, PREF+"BtnAutoRBD", OBJPROP_ZORDER, 10);
    ObjectSetInteger(0, PREF+"BtnSma35", OBJPROP_ZORDER, 10);
+   ObjectSetInteger(0, PREF+"BtnEma9", OBJPROP_ZORDER, 10);
    ObjectSetInteger(0, PREF+"BtnBbBuy", OBJPROP_ZORDER, 10);
    ObjectSetInteger(0, PREF+"BtnBbSell", OBJPROP_ZORDER, 10);
    ObjectSetInteger(0, PREF+"BtnBbLoBuy", OBJPROP_ZORDER, 10);
@@ -2997,7 +3032,7 @@ int GetInitialY(string name) {
    if(name == PREF+"BuyNow" || name == PREF+"SellNow") return g_yNow;
    if(name == PREF+"BtnAutoRBR" || name == PREF+"BtnAutoDBD") return g_yAuto1;
    if(name == PREF+"BtnAutoDBR" || name == PREF+"BtnAutoRBD") return g_yAuto2;
-   if(name == PREF+"BtnSma35") return g_ySma35;
+   if(name == PREF+"BtnSma35" || name == PREF+"BtnEma9") return g_ySma35;
    if(name == PREF+"BtnBbBuy" || name == PREF+"BtnBbSell") return g_yBb;
    if(name == PREF+"BtnBbLoBuy" || name == PREF+"BtnBbHiSell") return g_yBbOuter;
    if(name == PREF+"BtnEma50" || name == PREF+"BtnEma100") return g_yEmaLevel;
