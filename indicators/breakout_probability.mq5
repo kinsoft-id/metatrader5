@@ -20,16 +20,23 @@
 //|  - SL dan TP tersentuh di candle yang sama dianggap SL           |
 //|  - limit order di retracement 50% dan 61.8% candle sebelumnya;   |
 //|    di candle entry, TP hanya dihitung jika close melewatinya     |
-//|  - pembanding berfilter EMA: buy hanya jika close sebelumnya di  |
-//|    atas EMA, sell hanya jika di bawahnya                         |
+//|  - pembanding (InpFilterMode):                                   |
+//|    pola  = entry searah engulfing / pin bar, doji tidak diambil  |
+//|    EMA   = buy hanya di atas EMA, sell hanya di bawah EMA        |
 //+------------------------------------------------------------------+
 #property copyright "Original © Zeiierman - CC BY-NC-SA 4.0"
 #property link      "https://creativecommons.org/licenses/by-nc-sa/4.0/"
-#property version   "1.60"
+#property version   "1.80"
 #property indicator_chart_window
 #property indicator_plots 0
 
 #define MAX_LEVELS 5
+enum ENUM_BOP_FILTER
+  {
+   BOP_FILTER_PATTERN,   // Engulfing + Reversal (doji no trade)
+   BOP_FILTER_EMA        // Filter EMA
+  };
+
 #define PREFIX     "BOP_"
 #define FONT_TEXT  "Arial"
 #define FONT_BOLD  "Arial Bold"
@@ -41,13 +48,17 @@ input int    InpLines       = 3;        // Number of Lines (1-5)
 input bool   InpHideZero    = true;     // Disable 0.00%
 input bool   InpShowPanel   = true;     // Show Statistic Panel
 input bool   InpPanelDark   = true;     // Panel tema gelap (false = terang)
+input bool   InpPanelCompact = true;    // Panel ringkas (persentase + sinyal)
 input int    InpHistoryBars = 5000;     // Jumlah candle historis (0 = semua)
 
 input group "Simulasi Trading"
 input bool   InpShowTrade   = true;     // Tampilkan win rate trading
 input double InpRR          = 1.0;      // TP = RR x jarak SL
 input int    InpSpreadPts   = -1;       // Spread dalam point (-1 = dari data historis)
-input int    InpEmaPeriod   = 200;      // Periode EMA untuk filter pembanding
+input ENUM_BOP_FILTER InpFilterMode = BOP_FILTER_PATTERN; // Tabel pembanding
+input int    InpEmaPeriod   = 200;      // Periode EMA (mode Filter EMA)
+input double InpDojiPct     = 10.0;     // Doji jika body <= % range
+input double InpPinPct      = 60.0;     // Pin bar jika ekor >= % range
 
 input group "Tampilan"
 input color  InpUpColor     = clrGreen; // Warna level atas
@@ -83,7 +94,7 @@ struct Stats
    int    redCount;
    int    wins;
    int    losses;
-   // 0-2 tanpa filter, 3-5 dengan filter EMA; urutan: stop, 50%, 61.8%
+   // 0-2 tanpa filter, 3-5 pembanding; urutan: stop, 50%, 61.8%
    Sim    sim[6];
   };
 
@@ -241,6 +252,43 @@ void SimulateLimit(Sim &t, const int dir, const double openPx,
   }
 
 //+------------------------------------------------------------------+
+//| Pola candle j (j >= 1): 1 = bullish, -1 = bearish, 0 = no trade  |
+//+------------------------------------------------------------------+
+int PatternDir(const int j, const double &open[], const double &high[],
+               const double &low[], const double &close[], string &name)
+  {
+   double range = high[j] - low[j];
+   double body  = MathAbs(close[j] - open[j]);
+   if(range <= 0 || body <= range * InpDojiPct / 100.0)
+     {
+      name = "doji";
+      return(0);
+     }
+
+//--- engulfing: warna berlawanan, body lebih besar, close melewati open
+   double prevBody = MathAbs(close[j - 1] - open[j - 1]);
+   bool   prevReal = prevBody > (high[j - 1] - low[j - 1]) * InpDojiPct / 100.0;
+   if(prevReal && body > prevBody)
+     {
+      name = "engulfing";
+      if(close[j] > open[j] && close[j - 1] < open[j - 1] && close[j] >= open[j - 1])
+         return(1);
+      if(close[j] < open[j] && close[j - 1] > open[j - 1] && close[j] <= open[j - 1])
+         return(-1);
+     }
+
+//--- reversal: pin bar (hammer / shooting star)
+   name = "pin bar";
+   if(MathMin(open[j], close[j]) - low[j] >= range * InpPinPct / 100.0)
+      return(1);
+   if(high[j] - MathMax(open[j], close[j]) >= range * InpPinPct / 100.0)
+      return(-1);
+
+   name = "bukan pola";
+   return(0);
+  }
+
+//+------------------------------------------------------------------+
 //| Statistik satu candle close (i >= 1) terhadap candle sebelumnya  |
 //+------------------------------------------------------------------+
 void ProcessBar(Stats &s, const int i,
@@ -265,18 +313,25 @@ void ProcessBar(Stats &s, const int i,
      }
 
    double spr = (InpSpreadPts >= 0 ? InpSpreadPts : spread[i]) * _Point;
-   int dirEma = 0;
-   if(i > InpEmaPeriod)   // EMA belum matang di awal data
+   int dirFilter = 0;
+   if(InpFilterMode == BOP_FILTER_PATTERN)
      {
-      if(dir > 0 && close[i - 1] > emaPrev)
-         dirEma = 1;
-      if(dir < 0 && close[i - 1] < emaPrev)
-         dirEma = -1;
+      string name;
+      if(i >= 2)
+         dirFilter = PatternDir(i - 1, open, high, low, close, name);
      }
+   else
+      if(i > InpEmaPeriod)   // EMA belum matang di awal data
+        {
+         if(dir > 0 && close[i - 1] > emaPrev)
+            dirFilter = 1;
+         if(dir < 0 && close[i - 1] < emaPrev)
+            dirFilter = -1;
+        }
 
    for(int f = 0; f < 2; f++)
      {
-      int d = (f == 0) ? dir : dirEma;
+      int d = (f == 0) ? dir : dirFilter;
       SimulateStop(s.sim[f * 3], d, open[i], high[i], low[i],
                    high[i - 1], low[i - 1], spr);
       SimulateLimit(s.sim[f * 3 + 1], d, open[i], high[i], low[i], close[i],
@@ -471,12 +526,55 @@ void PanelText(const string id, const int xRight, const int y,
    ObjectSetString(0, name, OBJPROP_TOOLTIP, tip);
   }
 
+//+------------------------------------------------------------------+
+//| Panel ringkas: peluang level pertama + sinyal pola               |
+//+------------------------------------------------------------------+
+void DrawCompactPanel(const double highPct, const double lowPct,
+                      const string signal, const int signalDir)
+  {
+   color cBg    = InpPanelDark ? C'17,24,39'    : C'255,255,255';
+   color cLine  = InpPanelDark ? C'45,55,72'    : C'226,232,240';
+   color cText  = InpPanelDark ? C'243,244,246' : C'17,24,39';
+   color cMuted = InpPanelDark ? C'148,163,184' : C'100,116,139';
+   color cUp    = InpPanelDark ? C'52,211,153'  : C'5,150,105';
+   color cDown  = InpPanelDark ? C'248,113,113' : C'220,38,38';
+
+   uint tw = 0, th = 0;
+   TextSetFont(FONT_BOLD, -FONT_SIZE * 10);
+   TextGetSize("Sinyal: NO TRADE (bukan pola)", tw, th);
+
+   int pad    = (int)th;
+   int rowH   = (int)MathRound(th * 1.5);
+   int width  = (int)tw + 2 * pad;
+   int right  = (int)th / 2;
+   int top    = (int)th * 2;
+   int xLabel = right + width - pad;
+   int xValue = right + pad;
+
+   PanelRect("PANEL", right, top, width, 3 * rowH + 2 * pad, cBg, cLine);
+
+   int    y   = top + pad;
+   string tip = "Peluang menyentuh high / low candle sebelumnya";
+   PanelText("L1", xLabel, y, "Tembus high", cMuted, tip, ANCHOR_LEFT_UPPER);
+   PanelText("V1", xValue, y, DoubleToString(highPct, 1) + "%", cUp, tip,
+             ANCHOR_RIGHT_UPPER, true);
+   y += rowH;
+   PanelText("L2", xLabel, y, "Tembus low", cMuted, tip, ANCHOR_LEFT_UPPER);
+   PanelText("V2", xValue, y, DoubleToString(lowPct, 1) + "%", cDown, tip,
+             ANCHOR_RIGHT_UPPER, true);
+   y += rowH;
+   PanelText("SIGNAL", xLabel, y, signal,
+             signalDir > 0 ? cUp : signalDir < 0 ? cDown : cMuted,
+             "Pola pada candle terakhir yang sudah close",
+             ANCHOR_LEFT_UPPER, true);
+  }
+
 string Percent(const int part, const int total)
   {
    return(DoubleToString(total > 0 ? 100.0 * part / total : 0.0, 1) + "%");
   }
 
-void DrawPanel(const Stats &s)
+void DrawPanel(const Stats &s, const string signal, const int signalDir)
   {
 //--- palet
    color cBg    = InpPanelDark ? C'17,24,39'    : C'255,255,255';
@@ -491,7 +589,7 @@ void DrawPanel(const Stats &s)
    TextSetFont(FONT_BOLD, -FONT_SIZE * 10);
    TextGetSize("BREAKOUT PROBABILITY", tw, th);
    int titleW = (int)tw;
-   TextGetSize("Filter EMA 200", tw, th);
+   TextGetSize("Engulf/Reversal", tw, th);
    int labelW = (int)tw;
    TextGetSize("0000/0000", tw, th);
    int colW   = (int)tw;
@@ -504,7 +602,7 @@ void DrawPanel(const Stats &s)
    int top    = (int)th * 2;                  // di bawah nama EA
    int xLabel = right + width - pad;          // tepi kiri isi panel
    int xEdge  = right + pad;                  // tepi kanan isi panel
-   int rows   = InpShowTrade ? 14 : 3;
+   int rows   = InpShowTrade ? 15 : 3;
    int height = rows * rowH + 2 * pad + (InpShowTrade ? 2 * pad : 0);
 
    PanelRect("PANEL", right, top, width, height, cBg, cLine);
@@ -549,7 +647,9 @@ void DrawPanel(const Stats &s)
                 width - 2 * pad, 1, cLine, cLine);
       y += pad;
       PanelText("H" + fid, xLabel, y,
-                f == 0 ? "Tanpa filter" : "Filter EMA " + IntegerToString(InpEmaPeriod),
+                f == 0 ? "Tanpa filter" :
+                InpFilterMode == BOP_FILTER_PATTERN ? "Engulf/Reversal" :
+                "Filter EMA " + IntegerToString(InpEmaPeriod),
                 cText, "", ANCHOR_LEFT_UPPER, true);
       for(int c = 0; c < 3; c++)
          PanelText("H" + fid + IntegerToString(c), xCol[c], y, cols[c],
@@ -598,6 +698,11 @@ void DrawPanel(const Stats &s)
              "RR " + DoubleToString(InpRR, 1) + "  |  impas " +
              DoubleToString(breakEven, 1) + "%",
              cMuted, "1 R = risiko satu posisi", ANCHOR_LEFT_UPPER);
+   y += rowH;
+   PanelText("SIGNAL", xLabel, y, signal,
+             signalDir > 0 ? cUp : signalDir < 0 ? cDown : cMuted,
+             "Pola pada candle terakhir yang sudah close",
+             ANCHOR_LEFT_UPPER, true);
   }
 
 //+------------------------------------------------------------------+
@@ -610,9 +715,11 @@ void LogSummary(const Stats &s, const int bars)
      {
       Sim sim = s.sim[i];
       int n   = sim.wins + sim.losses;
-      PrintFormat("BOP %s %s bars=%d %s %s trade=%d winrate=%.1f netR=%.1f",
-                  _Symbol, EnumToString(_Period), bars,
-                  i < 3 ? "tanpaFilter" : "ema" + IntegerToString(InpEmaPeriod),
+      PrintFormat("BOP %s %s bars=%d spread=%d %s %s trade=%d winrate=%.1f netR=%.1f",
+                  _Symbol, EnumToString(_Period), bars, InpSpreadPts,
+                  i < 3 ? "tanpaFilter" :
+                  InpFilterMode == BOP_FILTER_PATTERN ? "pola" :
+                  "ema" + IntegerToString(InpEmaPeriod),
                   names[i % 3], n, n > 0 ? 100.0 * sim.wins / n : 0.0, sim.netR);
      }
   }
@@ -696,7 +803,22 @@ int OnCalculate(const int rates_total,
                           high[last - 1], low[last - 1], step);
 
    if(InpShowPanel)
-      DrawPanel(g_stats);
+     {
+      string name;
+      int    pattern = PatternDir(last - 1, open, high, low, close, name);
+      string signal  = pattern > 0 ? "Sinyal: BUY (" + name + ")" :
+                       pattern < 0 ? "Sinyal: SELL (" + name + ")" :
+                       "Sinyal: NO TRADE (" + name + ")";
+      if(InpPanelCompact)
+        {
+         int base = green ? 0 : 2;
+         DrawCompactPanel(Pct(g_stats, 0, base), Pct(g_stats, 0, base + 1),
+                          signal, pattern);
+        }
+      else
+         DrawPanel(g_stats, InpFilterMode == BOP_FILTER_PATTERN ? signal : " ",
+                   pattern);
+     }
 
 //--- alert sekali per candle baru, tidak saat indikator baru dipasang
    if(time[last] != g_alertBar)
