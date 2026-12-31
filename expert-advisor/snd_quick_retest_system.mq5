@@ -22,7 +22,7 @@ enum ENUM_EMA_FILTER_MODE
 };
 input ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter SMA cepat vs EMA lambat
 input int  InpEmaFast = 20;        // SMA cepat
-input int  InpEmaSlow = 50;       // EMA lambat
+input int  InpEmaSlow = 100;       // EMA lambat
 
 enum ENUM_LOT_MODE
 {

@@ -40,6 +40,8 @@ enum ENUM_H1_LINE_END
 input group "Previous High/Low"
 input bool             InpShowH1HL    = true;          // Tampilkan previous high/low
 input ENUM_HL_TF       InpHLTimeframe = HL_TF_H4;      // Timeframe
+input int              InpWibDiff     = 5;             // Selisih jam server ke WIB
+input int              InpH4StartWib  = 6;             // Jam mulai candle H4 (WIB), lihat TradingView
 input int              InpH1MaxShow   = 1;             // Max show
 input ENUM_H1_LINE_END InpH1LineEnd   = H1_END_RAY_RIGHT; // Ujung garis
 input color            InpH1BullColor = clrForestGreen;
@@ -67,6 +69,82 @@ string HLTagFromTf(const ENUM_TIMEFRAMES tf)
    if(tf == PERIOD_D1)
       return "D1";
    return "H1";
+}
+
+// Awal candle H4 di jam server, modulo 4. Contoh: 06 WIB - 5 = 01, 05, 09, ...
+int H4ShiftSeconds()
+{
+   return (((InpH4StartWib - InpWibDiff) % 4 + 4) % 4) * 3600;
+}
+
+bool UseCustomH4()
+{
+   return (HLTimeframe() == PERIOD_H4 && H4ShiftSeconds() != 0);
+}
+
+datetime H4BucketStart(const datetime t)
+{
+   long len = PeriodSeconds(PERIOD_H4);
+   long shift = H4ShiftSeconds();
+   return (datetime)(((long)t - shift) / len * len + shift);
+}
+
+// Waktu buka candle HL yang sedang berjalan
+datetime HLCurrentBarTime()
+{
+   if(!UseCustomH4())
+      return iTime(_Symbol, HLTimeframe(), 0);
+
+   datetime t = iTime(_Symbol, PERIOD_H1, 0);
+   return (t == 0) ? 0 : H4BucketStart(t);
+}
+
+// Susun candle H4 yang sudah close dari H1. Index 0 = paling baru.
+int CopyCustomH4(const int maxShow, MqlRates &out[])
+{
+   if(!SeriesInfoInteger(_Symbol, PERIOD_H1, SERIES_SYNCHRONIZED))
+   {
+      datetime wait[];
+      CopyTime(_Symbol, PERIOD_H1, 0, 1, wait);
+      return 0;
+   }
+
+   MqlRates h1[];
+   ArraySetAsSeries(h1, true);
+   // Maks 4 H1 per bucket: cukup untuk candle berjalan + maxShow candle utuh
+   int copied = CopyRates(_Symbol, PERIOD_H1, 0, (maxShow + 2) * 4, h1);
+   if(copied <= 0)
+      return 0;
+
+   datetime current = H4BucketStart(h1[0].time);
+   datetime bucket = 0;
+   int n = 0;
+   ArrayResize(out, maxShow);
+
+   for(int i = 1; i < copied; i++)
+   {
+      datetime start = H4BucketStart(h1[i].time);
+      if(start == current)
+         continue;
+
+      if(start != bucket)
+      {
+         if(n >= maxShow)
+            break;
+         bucket = start;
+         out[n] = h1[i];   // H1 terakhir di bucket: sumber close
+         n++;
+         continue;
+      }
+
+      // H1 yang lebih lama di bucket yang sama
+      out[n - 1].time = h1[i].time;
+      out[n - 1].open = h1[i].open;
+      out[n - 1].high = MathMax(out[n - 1].high, h1[i].high);
+      out[n - 1].low  = MathMin(out[n - 1].low, h1[i].low);
+   }
+
+   return n;
 }
 
 struct PivotPoint
@@ -567,22 +645,32 @@ bool UpdateH1Levels()
       return true;
    }
 
-   ENUM_TIMEFRAMES tf = g_hlTf;
-   if(!SeriesInfoInteger(_Symbol, tf, SERIES_SYNCHRONIZED))
+   MqlRates htf[];
+   int copied = 0;
+
+   if(UseCustomH4())
+      copied = CopyCustomH4(maxShow, htf);
+   else
    {
-      datetime wait[];
-      CopyTime(_Symbol, tf, 0, 1, wait);
-      return false;
+      ENUM_TIMEFRAMES tf = g_hlTf;
+      if(!SeriesInfoInteger(_Symbol, tf, SERIES_SYNCHRONIZED))
+      {
+         datetime wait[];
+         CopyTime(_Symbol, tf, 0, 1, wait);
+         return false;
+      }
+
+      ArraySetAsSeries(htf, true);
+      copied = CopyRates(_Symbol, tf, 1, maxShow, htf);
+      if(copied > 0)
+      {
+         datetime expect = iTime(_Symbol, tf, 1);
+         if(expect == 0 || htf[0].time != expect)
+            return false;
+      }
    }
 
-   MqlRates htf[];
-   ArraySetAsSeries(htf, true);
-   int copied = CopyRates(_Symbol, tf, 1, maxShow, htf);
    if(copied <= 0)
-      return false;
-
-   datetime expect = iTime(_Symbol, tf, 1);
-   if(expect == 0 || htf[0].time != expect)
       return false;
 
    ClearLegacyHLObjects();
@@ -623,7 +711,7 @@ int OnCalculate(const int rates_total,
       return 0;
 
    datetime curBar = time[rates_total - 1];
-   datetime htfBar = iTime(_Symbol, g_hlTf, 0);
+   datetime htfBar = HLCurrentBarTime();
    bool needCalc = (prev_calculated == 0 || curBar != g_lastBarTime || rates_total != prev_calculated);
    bool needH1 = (prev_calculated == 0 || htfBar == 0 || htfBar != g_lastH1BarTime);
 
