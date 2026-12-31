@@ -128,7 +128,7 @@ enum ENUM_TRADE_SETUP
 //| Inputs                                                           |
 //+------------------------------------------------------------------+
 input group "Momentum Phase"
-input ENUM_PHASE_DISPLAY InpMomDisplay   = PHASE_COMPLETED;    // Display Phases
+input ENUM_PHASE_DISPLAY InpMomDisplay   = PHASE_DETAILED;     // Display Phases
 input bool               InpShowSR       = true;               // Support & Resistance Levels
 input ENUM_SR_STYLE      InpSRStyle      = SR_STEPLINE_DIAM;   // S&R Levels Style
 input bool               InpMomRisk      = false;              // Momentum Phase Risk Levels
@@ -140,8 +140,8 @@ input bool               InpExhRisk      = false;              // Trend Exhausti
 input bool               InpExhTarget    = false;              // Trend Exhaustion Phase Target Levels
 
 input group "Trade Setups"
-input ENUM_TRADE_SETUP   InpTradeSetup   = TS_NONE;            // Phase Specific Trade Setup Options
-input bool               InpWarnings     = false;              // Price Flips against the Phase Specific Trade Setups
+input ENUM_TRADE_SETUP   InpTradeSetup   = TS_MOMENTUM;        // Phase Specific Trade Setup Options
+input bool               InpWarnings     = true;               // Price Flips against the Phase Specific Trade Setups
 
 input group "Visual"
 input int                InpMaxBarsObj   = 2000;               // Max bars back for text labels
