@@ -38,8 +38,8 @@
 
 input group "Support and Resistance"
 input bool InpShowBreaks   = true;  // Show Breaks
-input int  InpLeftBars     = 15;    // Left Bars
-input int  InpRightBars    = 15;    // Right Bars
+input int  InpLeftBars     = 12;    // Left Bars
+input int  InpRightBars    = 12;    // Right Bars
 input int  InpVolumeThresh = 20;    // Volume Threshold
 input int  InpLabelBars    = 0;     // Break Label Bars (0 = semua)
 
