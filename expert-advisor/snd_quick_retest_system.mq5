@@ -106,7 +106,7 @@ string PREF;
 string ZONE_PREF;
 
 bool IsDashboardVisible = true;
-bool IsQuoteVisible = true;
+bool IsQuoteVisible = false;
 bool IsSDScanning = false;
 bool IsAutoRBR = false;
 bool IsAutoDBD = false;
@@ -415,6 +415,7 @@ void OnTimer()
       DrawNativeLabel(PREF + "Quote1", "Re-Entry di Area yang sama Maksimal 3x Pantulan", (PANEL_W + 20), 125, clrBlack);
       DrawNativeLabel(PREF + "Quote2", "Jam Trading: 08-16 WIB, 20-22 WIB", (PANEL_W + 20), 150, clrBlack);
       quotesDrawn = true;
+      ApplyQuoteVisibility();
    }
    UpdateLiveClock();
    CheckHardDailyStop();
@@ -2880,7 +2881,7 @@ void CreateDashboard() {
    CreateObject("HdrPanel", OBJ_RECTANGLE_LABEL, 0, 10, HEADER_Y, PANEL_W, g_hdrH, clrBlack);
    ObjectSetInteger(0, PREF+"HdrPanel", OBJPROP_BGCOLOR, clrDarkSlateGray);
    CreateButton("Hide", 15, HEADER_Y + 4, 90, 24, "Hide [H]", clrGray, clrWhite);
-   CreateButton("HideQuote", 110, HEADER_Y + 4, 115, 24, "Hide Q [U]", clrGray, clrWhite);
+   CreateButton("HideQuote", 110, HEADER_Y + 4, 115, 24, "Show Q [U]", clrGray, clrWhite);
    CreateLabel("Title", (PANEL_W / 2) + 20, HEADER_Y + 2, "SND Quick Retest", clrWhite);
    CreateObject("Panel", OBJ_RECTANGLE_LABEL, 0, 10, UI_Y, PANEL_W, PANEL_H, clrDarkSlateGray);
    
