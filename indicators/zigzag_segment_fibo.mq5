@@ -40,7 +40,7 @@ enum ENUM_H1_LINE_END
 input group "Previous High/Low"
 input bool             InpShowH1HL    = true;          // Tampilkan previous high/low
 input ENUM_HL_TF       InpHLTimeframe = HL_TF_H4;      // Timeframe
-input int              InpH1MaxShow   = 3;             // Max show
+input int              InpH1MaxShow   = 1;             // Max show
 input ENUM_H1_LINE_END InpH1LineEnd   = H1_END_RAY_RIGHT; // Ujung garis
 input color            InpH1BullColor = clrForestGreen;
 input color            InpH1BearColor = clrCrimson;
@@ -584,13 +584,6 @@ bool UpdateH1Levels()
    datetime expect = iTime(_Symbol, tf, 1);
    if(expect == 0 || htf[0].time != expect)
       return false;
-
-   if(tf != PERIOD_H1)
-   {
-      datetime tH1 = iTime(_Symbol, PERIOD_H1, 1);
-      if(tH1 != 0 && htf[0].time == tH1)
-         return false;
-   }
 
    ClearLegacyHLObjects();
 
