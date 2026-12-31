@@ -39,9 +39,9 @@ enum ENUM_H1_LINE_END
 
 input group "Previous High/Low"
 input bool             InpShowH1HL    = true;          // Tampilkan previous high/low
-input ENUM_HL_TF       InpHLTimeframe = HL_TF_D1;      // Timeframe
+input ENUM_HL_TF       InpHLTimeframe = HL_TF_H4;      // Timeframe
 input int              InpH1MaxShow   = 3;             // Max show
-input ENUM_H1_LINE_END InpH1LineEnd   = H1_END_H1_CLOSE; // Ujung garis
+input ENUM_H1_LINE_END InpH1LineEnd   = H1_END_RAY_RIGHT; // Ujung garis
 input color            InpH1BullColor = clrForestGreen;
 input color            InpH1BearColor = clrCrimson;
 input int              InpH1LineWidth = 1;
