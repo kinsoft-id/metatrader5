@@ -98,6 +98,7 @@ datetime g_blockShowUntil = 0;
 int g_emaFastHandle = INVALID_HANDLE;
 int g_emaSlowHandle = INVALID_HANDLE;
 int g_sma5Handle = INVALID_HANDLE;
+int g_sma20Handle = INVALID_HANDLE;
 int g_ema9Handle = INVALID_HANDLE;
 int g_bbHandle = INVALID_HANDLE;
 // Di bagian atas (ubah variabel global menjadi tanpa nilai instan dahulu)
@@ -324,11 +325,17 @@ int OnInit()
       }
    }
    g_sma5Handle = iMA(_Symbol, PERIOD_CURRENT, 5, 0, MODE_SMA, PRICE_CLOSE);
+   g_sma20Handle = iMA(_Symbol, PERIOD_CURRENT, 20, 0, MODE_SMA, PRICE_CLOSE);
    g_ema9Handle = iMA(_Symbol, PERIOD_CURRENT, 9, 0, MODE_EMA, PRICE_CLOSE);
    g_bbHandle   = iBands(_Symbol, PERIOD_CURRENT, 20, 0, 2.0, PRICE_CLOSE);
    if(g_sma5Handle == INVALID_HANDLE)
    {
       Print("Gagal membuat handle SMA 5");
+      return INIT_FAILED;
+   }
+   if(g_sma20Handle == INVALID_HANDLE)
+   {
+      Print("Gagal membuat handle SMA 20");
       return INIT_FAILED;
    }
    if(g_ema9Handle == INVALID_HANDLE)
@@ -363,6 +370,7 @@ void OnDeinit(const int reason)
    if(g_emaFastHandle != INVALID_HANDLE) IndicatorRelease(g_emaFastHandle);
    if(g_emaSlowHandle != INVALID_HANDLE) IndicatorRelease(g_emaSlowHandle);
    if(g_sma5Handle != INVALID_HANDLE) IndicatorRelease(g_sma5Handle);
+   if(g_sma20Handle != INVALID_HANDLE) IndicatorRelease(g_sma20Handle);
    if(g_ema9Handle != INVALID_HANDLE) IndicatorRelease(g_ema9Handle);
    if(g_bbHandle != INVALID_HANDLE) IndicatorRelease(g_bbHandle);
    for(int i = 0; i < 4; i++)
@@ -380,7 +388,7 @@ void OnTick() {
    ManageTpCutProfit();
    CheckLossCooldown();
    ManageSma35Entry();
-   ManageMaLevelPending(IsEma9,   g_ema9Handle,      g_cutEmaHandle[0], "EMA9 Buy",   "EMA9 Sell",   "EMA 9",   "EMA 20",  g_lastEma9Bar);
+   ManageMaLevelPending(IsEma9,   g_ema9Handle,      g_sma20Handle,     "EMA9 Buy",   "EMA9 Sell",   "EMA 9",   "SMA 20",  g_lastEma9Bar);
    ManageMaLevelPending(IsEma50,  g_cutEmaHandle[1], g_cutEmaHandle[2], "EMA50 Buy",  "EMA50 Sell",  "EMA 50",  "EMA 100", g_lastEma50Bar);
    ManageMaLevelPending(IsEma100, g_cutEmaHandle[2], g_cutEmaHandle[3], "EMA100 Buy", "EMA100 Sell", "EMA 100", "EMA 200", g_lastEma100Bar);
    ManageBbBandOrders();
@@ -2043,7 +2051,7 @@ void ManageCutLossSma5()
 
 void ManageSma35Entry()
 {
-   ManageMaLevelPending(IsSma35, g_sma5Handle, g_bbHandle, "SMA5 Buy", "SMA5 Sell", "SMA 5", "middle band", g_lastSma35Bar);
+   ManageMaLevelPending(IsSma35, g_sma5Handle, g_sma20Handle, "SMA5 Buy", "SMA5 Sell", "SMA 5", "SMA 20", g_lastSma35Bar);
 }
 
 void ManageMaLevelPending(const bool enabled, const int entryH, const int slH,
