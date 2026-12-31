@@ -20,8 +20,8 @@ enum ENUM_EMA_FILTER_MODE
    EMAFILTER_ON   = 1, // On
    EMAFILTER_AUTO = 2  // Auto Limit Saja
 };
-input ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter EMA cepat vs lambat
-input int  InpEmaFast = 20;        // EMA cepat
+input ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter SMA cepat vs EMA lambat
+input int  InpEmaFast = 20;        // SMA cepat
 input int  InpEmaSlow = 50;       // EMA lambat
 
 enum ENUM_LOT_MODE
@@ -307,11 +307,11 @@ int OnInit()
    ChartSetInteger(0, CHART_COLOR_FOREGROUND, clrBlack);
    ChartSetInteger(0, CHART_COLOR_CANDLE_BULL, clrWhite);
    ChartSetInteger(0, CHART_COLOR_CANDLE_BEAR, clrBlack);
-   g_emaFastHandle = iMA(_Symbol, PERIOD_CURRENT, InpEmaFast, 0, MODE_EMA, PRICE_CLOSE);
+   g_emaFastHandle = iMA(_Symbol, PERIOD_CURRENT, InpEmaFast, 0, MODE_SMA, PRICE_CLOSE);
    g_emaSlowHandle = iMA(_Symbol, PERIOD_CURRENT, InpEmaSlow, 0, MODE_EMA, PRICE_CLOSE);
    if(g_emaFastHandle == INVALID_HANDLE || g_emaSlowHandle == INVALID_HANDLE)
    {
-      Print("Gagal membuat handle EMA ", InpEmaFast, "/", InpEmaSlow);
+      Print("Gagal membuat handle SMA ", InpEmaFast, " / EMA ", InpEmaSlow);
       return INIT_FAILED;
    }
 
@@ -606,8 +606,8 @@ bool EmaFilterAllows(const string type, string &reason)
    if(demand && bull) return true;
    if(supply && bear) return true;
 
-   reason = "EMA " + IntegerToString(InpEmaFast) + (bull ? " di atas " : " di bawah ")
-          + IntegerToString(InpEmaSlow) + " (hanya "
+   reason = "SMA " + IntegerToString(InpEmaFast) + (bull ? " di atas " : " di bawah ")
+          + "EMA " + IntegerToString(InpEmaSlow) + " (hanya "
           + (bull ? "RBR/DBR" : "DBD/RBD") + ")";
    return false;
 }
