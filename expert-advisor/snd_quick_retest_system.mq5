@@ -20,9 +20,21 @@ enum ENUM_EMA_FILTER_MODE
    EMAFILTER_ON   = 1, // On
    EMAFILTER_AUTO = 2  // Auto Limit Saja
 };
-input ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter SMA cepat vs EMA lambat
-input int  InpEmaFast = 20;        // SMA cepat
-input int  InpEmaSlow = 100;       // EMA lambat
+enum ENUM_FILTER_MA_TYPE
+{
+   FILTERMA_SMA = 0, // SMA
+   FILTERMA_EMA = 1  // EMA
+};
+input ENUM_EMA_FILTER_MODE InpEmaFilterMode = EMAFILTER_ON; // Filter MA cepat vs MA lambat
+input ENUM_FILTER_MA_TYPE  InpMaFastType = FILTERMA_SMA;    // Tipe MA cepat
+input int                  InpMaFast     = 4;               // Periode MA cepat
+input ENUM_FILTER_MA_TYPE  InpMaSlowType = FILTERMA_SMA;    // Tipe MA lambat
+input int                  InpMaSlow     = 5;               // Periode MA lambat
+
+input group "--- BATAS RANGE ORDER (Buy/Sell Order & Now) ---"
+input double InpMinRangePips = 20.0; // Range minimal Floor-Ceiling (pips, 0 = OFF)
+input double InpMaxRangePips = 40.0; // Range maksimal Floor-Ceiling (pips, 0 = OFF)
+input double InpPipSize      = 0.0;  // Nilai harga 1 pip (0 = otomatis)
 
 enum ENUM_LOT_MODE
 {
@@ -81,7 +93,7 @@ enum ENUM_CUTLOSS_MODE
    CUTLOSS_BBOUTER  // sell: body break upper BB, buy: body break lower BB
 };
 
-#define BLOCK_WARNING "INI ANGKA CUKUP DAN BATASAN SAYA!"
+#define BLOCK_WARNING "INI ANGKA CUKUP DAN BATASAN SAYA!\nSABAR DAN IKHLASKAN"
 
 CTrade trade;
 ENUM_TP_MODE  g_tpMode = TPMODE_TP2;
@@ -187,6 +199,9 @@ void CloseAllOrders();
 void ApplyQuoteVisibility();
 void DrawNativeLabel(string name, string text, int x, int y, color clr);
 void UpdateLiveClock();
+void DrawCandleCountdown(const string text, const datetime barTime, const int periodSec, const color clr);
+double PipSize();
+bool RangeAllowsEntry(string &reason);
 void ApplyLotModeUI();
 void CreateCalcLotLabel();
 void UpdateLotRiskDisplay(double bEntry, double bSL, double sEntry, double sSL);
@@ -281,6 +296,8 @@ void   ActionReset();
 void   ApplyAutoTypeUI(const string btn, const bool on, const string typeName, const string key);
 void   ApplyAllAutoUI();
 bool   AutoEnabledForType(const string type);
+ENUM_MA_METHOD FilterMaMethod(const ENUM_FILTER_MA_TYPE type);
+string FilterMaName(const ENUM_FILTER_MA_TYPE type, const int period);
 bool   EmaFilterAllows(const string type, string &reason);
 bool   EmaFilterAllowsEntry(const bool isBuy, string &reason);
 bool   HotkeyModifiersFree();
@@ -307,11 +324,17 @@ int OnInit()
    ChartSetInteger(0, CHART_COLOR_FOREGROUND, clrBlack);
    ChartSetInteger(0, CHART_COLOR_CANDLE_BULL, clrWhite);
    ChartSetInteger(0, CHART_COLOR_CANDLE_BEAR, clrBlack);
-   g_emaFastHandle = iMA(_Symbol, PERIOD_CURRENT, InpEmaFast, 0, MODE_SMA, PRICE_CLOSE);
-   g_emaSlowHandle = iMA(_Symbol, PERIOD_CURRENT, InpEmaSlow, 0, MODE_EMA, PRICE_CLOSE);
+   if(InpMinRangePips > 0.0 && InpMaxRangePips > 0.0 && InpMinRangePips > InpMaxRangePips)
+   {
+      Alert("Range minimal tidak boleh lebih besar dari range maksimal.");
+      return INIT_PARAMETERS_INCORRECT;
+   }
+   ChartSetInteger(0, CHART_SHIFT, true); // ruang kosong di kanan untuk countdown
+   g_emaFastHandle = iMA(_Symbol, PERIOD_CURRENT, InpMaFast, 0, FilterMaMethod(InpMaFastType), PRICE_CLOSE);
+   g_emaSlowHandle = iMA(_Symbol, PERIOD_CURRENT, InpMaSlow, 0, FilterMaMethod(InpMaSlowType), PRICE_CLOSE);
    if(g_emaFastHandle == INVALID_HANDLE || g_emaSlowHandle == INVALID_HANDLE)
    {
-      Print("Gagal membuat handle SMA ", InpEmaFast, " / EMA ", InpEmaSlow);
+      Print("Gagal membuat handle ", FilterMaName(InpMaFastType, InpMaFast), " / ", FilterMaName(InpMaSlowType, InpMaSlow));
       return INIT_FAILED;
    }
 
@@ -448,9 +471,29 @@ void UpdateLiveClock()
       ? StringFormat("%d:%02d:%02d", hh, mm, ss)
       : StringFormat("%02d:%02d", mm, ss);
 
-   string txt = "WIB " + wibClock + "   Candle close in " + cd;
    color clr = (remain <= 10) ? clrOrangeRed : clrBlack;
-   DrawNativeLabel(PREF + "Live_Clock", txt, (PANEL_W + 20), 50, clr);
+   DrawNativeLabel(PREF + "Live_Clock", "WIB " + wibClock, (PANEL_W + 20), 50, clrBlack);
+   DrawCandleCountdown(cd, barTime, periodSec, clr);
+}
+
+// Countdown menempel di kanan candle berjalan, mengikuti harga Bid
+void DrawCandleCountdown(const string text, const datetime barTime, const int periodSec, const color clr)
+{
+   double price = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(barTime <= 0 || periodSec <= 0 || price <= 0.0) return;
+
+   string name = PREF + "Countdown";
+   if(ObjectFind(0, name) < 0)
+   {
+      ObjectCreate(0, name, OBJ_TEXT, 0, barTime + periodSec, price);
+      ObjectSetInteger(0, name, OBJPROP_ANCHOR, ANCHOR_LEFT);
+      ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
+      ObjectSetString(0, name, OBJPROP_FONT, "Arial");
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   }
+   ObjectMove(0, name, 0, barTime + periodSec, price);
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
 }
 
 void ActionDrawLine()
@@ -578,24 +621,34 @@ bool AutoEnabledForType(const string type)
    return false;
 }
 
+ENUM_MA_METHOD FilterMaMethod(const ENUM_FILTER_MA_TYPE type)
+{
+   return (type == FILTERMA_EMA) ? MODE_EMA : MODE_SMA;
+}
+
+string FilterMaName(const ENUM_FILTER_MA_TYPE type, const int period)
+{
+   return (type == FILTERMA_EMA ? "EMA " : "SMA ") + IntegerToString(period);
+}
+
 bool EmaFilterAllows(const string type, string &reason)
 {
    if(InpEmaFilterMode == EMAFILTER_OFF) return true;
    if(g_emaFastHandle == INVALID_HANDLE || g_emaSlowHandle == INVALID_HANDLE)
    {
-      reason = "handle EMA tidak valid";
+      reason = "handle MA tidak valid";
       return false;
    }
 
    double fast[1], slow[1];
-   if(CopyBuffer(g_emaFastHandle, 0, 1, 1, fast) < 1 || CopyBuffer(g_emaSlowHandle, 0, 1, 1, slow) < 1)
+   if(CopyBuffer(g_emaFastHandle, 0, 0, 1, fast) < 1 || CopyBuffer(g_emaSlowHandle, 0, 0, 1, slow) < 1)
    {
-      reason = "data EMA belum siap";
+      reason = "data MA belum siap";
       return false;
    }
    if(fast[0] == 0.0 || slow[0] == 0.0)
    {
-      reason = "nilai EMA kosong";
+      reason = "nilai MA kosong";
       return false;
    }
 
@@ -607,9 +660,13 @@ bool EmaFilterAllows(const string type, string &reason)
    if(demand && bull) return true;
    if(supply && bear) return true;
 
-   reason = "SMA " + IntegerToString(InpEmaFast) + (bull ? " di atas " : " di bawah ")
-          + "EMA " + IntegerToString(InpEmaSlow) + " (hanya "
-          + (bull ? "RBR/DBR" : "DBD/RBD") + ")";
+   string fastName = FilterMaName(InpMaFastType, InpMaFast);
+   string slowName = FilterMaName(InpMaSlowType, InpMaSlow);
+   if(!bull && !bear)
+      reason = fastName + " sama dengan " + slowName;
+   else
+      reason = fastName + (bull ? " di atas " : " di bawah ") + slowName
+             + " (hanya " + (bull ? "RBR/DBR" : "DBD/RBD") + ")";
    return false;
 }
 // Untuk entry manual (Buy/Sell Order dan Now): hanya berlaku di mode On
@@ -800,6 +857,7 @@ void ActionToggleDashboard()
          name != PREF+"Hide" &&
          name != PREF+"HideQuote" &&
          name != PREF+"Live_Clock" &&
+         name != PREF+"Countdown" &&
          name != PREF+"HardStop" &&
          StringFind(name, PREF+"Block") != 0 &&
          name != PREF+"Skor1" &&
@@ -1834,10 +1892,15 @@ void UpdateBlockLabel()
       }
       reason = g_blockReason;
    }
-   // Teks OBJ_LABEL maksimal 63 karakter, jadi dipecah per baris
-   DrawNativeLabel(PREF+"Block1", "TIDAK BISA OPEN POSISI", (PANEL_W + 20), 180, clrRed);
-   DrawNativeLabel(PREF+"Block2", reason, (PANEL_W + 20), 200, clrRed);
-   DrawNativeLabel(PREF+"Block3", BLOCK_WARNING, (PANEL_W + 20), 220, clrRed);
+   // OBJ_LABEL maksimal 63 karakter dan tidak mendukung "\n", jadi satu label per baris
+   string text = "TIDAK BISA OPEN POSISI\n" + reason + "\n" + BLOCK_WARNING;
+   StringReplace(text, " (selisih", "\n(selisih"); // detail range di baris sendiri
+   string lines[];
+   int total = StringSplit(text, '\n', lines);
+   for(int i = 0; i < total; i++)
+      DrawNativeLabel(PREF+"Block"+IntegerToString(i + 1), lines[i], (PANEL_W + 20), 180 + i * 20, clrRed);
+   for(int i = total; i < 5; i++)
+      ObjectDelete(0, PREF+"Block"+IntegerToString(i + 1));
 }
 
 // --- Cut Profit ---
@@ -2545,6 +2608,36 @@ bool PriceInDrawArea(double price)
    return (price >= lo && price <= hi);
 }
 
+double PipSize()
+{
+   if(InpPipSize > 0.0) return InpPipSize;
+   double pip = (_Digits == 3 || _Digits == 5) ? _Point * 10 : _Point;
+   return (pip > 0.0) ? pip : 0.1;
+}
+
+// Range Floor-Ceiling harus berada di antara batas minimal dan maksimal
+bool RangeAllowsEntry(string &reason)
+{
+   double range = MathAbs(GetDrawnLinePrice(PREF+"Line_Ceiling") - GetDrawnLinePrice(PREF+"Line_Floor"));
+   double pips = NormalizeDouble(range / PipSize(), 1);
+   string detail = " (selisih harga " + DoubleToString(range, _Digits)
+                 + ", 1 pip = " + DoubleToString(PipSize(), _Digits) + ")";
+
+   if(InpMinRangePips > 0.0 && pips < InpMinRangePips)
+   {
+      reason = "range " + DoubleToString(pips, 1) + " pips terlalu kecil, minimal "
+             + DoubleToString(InpMinRangePips, 1) + " pips" + detail;
+      return false;
+   }
+   if(InpMaxRangePips > 0.0 && pips > InpMaxRangePips)
+   {
+      reason = "range " + DoubleToString(pips, 1) + " pips terlalu besar, maksimal "
+             + DoubleToString(InpMaxRangePips, 1) + " pips" + detail;
+      return false;
+   }
+   return true;
+}
+
 void PlaceBuyOrder() {
    if(!DrawingLinesActive()) {
       Print("Buy Order: drawing line belum aktif. Klik Draw Line dulu.");
@@ -2557,6 +2650,10 @@ void PlaceBuyOrder() {
       return;
    }
    if(!EmaFilterAllowsEntry(true, blockReason)) {
+      NotifyBlocked("Buy Order", blockReason);
+      return;
+   }
+   if(!RangeAllowsEntry(blockReason)) {
       NotifyBlocked("Buy Order", blockReason);
       return;
    }
@@ -2630,6 +2727,10 @@ void PlaceSellOrder() {
       return;
    }
    if(!EmaFilterAllowsEntry(false, blockReason)) {
+      NotifyBlocked("Sell Order", blockReason);
+      return;
+   }
+   if(!RangeAllowsEntry(blockReason)) {
       NotifyBlocked("Sell Order", blockReason);
       return;
    }
@@ -2716,6 +2817,10 @@ void PlaceBuyNow() {
       NotifyBlocked("Buy Now", blockReason);
       return;
    }
+   if(!RangeAllowsEntry(blockReason)) {
+      NotifyBlocked("Buy Now", blockReason);
+      return;
+   }
 
    CalculateAndDrawAll();
 
@@ -2756,6 +2861,10 @@ void PlaceSellNow() {
       return;
    }
    if(!EmaFilterAllowsEntry(false, blockReason)) {
+      NotifyBlocked("Sell Now", blockReason);
+      return;
+   }
+   if(!RangeAllowsEntry(blockReason)) {
       NotifyBlocked("Sell Now", blockReason);
       return;
    }
@@ -2830,8 +2939,7 @@ void CalculateAndDrawAll() {
    UpdateInput("Sell_TP3", sEntry1 - (3 * sRisk));
 
    // Kalkulasi ukuran pips dinamis
-   double pipSize = (_Digits == 3 || _Digits == 5) ? _Point * 10 : _Point;
-   if(pipSize == 0) pipSize = 0.1;
+   double pipSize = PipSize();
 
    // 2. Hitung Nilai Pips
    double buyPips = 0.0;
