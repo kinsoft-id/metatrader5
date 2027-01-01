@@ -27,8 +27,8 @@ input color InpPivotBuyColor  = clrBlue; // Warna pivot buy
 input color InpPivotSellColor = clrRed;  // Warna pivot sell
 
 input group "--- FLOOR / CEILING ---"
-input double InpAreaPercent = 25.0;  // Lebar area lantai/atap (% dari range)
-input int    InpMinPivots   = 1;     // Minimal titik pivot di tiap area
+input double InpAreaPercent = 25.0;  // Lebar garis bantu area lantai/atap (% dari range)
+input int    InpMinPivots   = 1;     // Minimal titik pivot di dalam zona
 input color  InpFloorColor   = clrBlue; // Warna garis Floor
 input color  InpCeilingColor = clrRed;  // Warna garis Ceiling
 input color  InpMidColor     = clrDarkGreen; // Warna garis tengah
@@ -244,50 +244,68 @@ void ScanPivots(const MqlRates &rates[], const int total, Pivot &pivotBuy[], Piv
 //+------------------------------------------------------------------+
 //| Floor / Ceiling                                                  |
 //+------------------------------------------------------------------+
-// Pivot yang terbentuk sebelum zonanya ada tidak dihitung
-int CountInArea(const Pivot &pivots[], const datetime since, const double from, const double to)
+// Pivot di dalam kotak zona. Pivot yang terbentuk sebelum zonanya ada tidak dihitung
+int CountInZone(const Pivot &pivots[], const Zone &zone)
 {
    int count = 0;
    for(int i = ArraySize(pivots) - 1; i >= 0; i--)
-      if(pivots[i].time >= since && pivots[i].price >= from && pivots[i].price <= to) count++;
+      if(pivots[i].time >= zone.since && pivots[i].price >= zone.low && pivots[i].price <= zone.high) count++;
    return count;
 }
 
-// Floor = distal RBR, Ceiling = distal DBD. Dipilih pasangan dengan range tersempit yang mengapit
-// harga dan punya cukup pivot di area lantai (pivot buy) serta area atap (pivot sell).
-// Sisi yang dipilih user lewat klik tidak disyaratkan harga maupun pivot
-bool FindRange(const Zone &rbr[], const Zone &dbd[], const Pivot &pivotBuy[], const Pivot &pivotSell[],
-               const double price, double &floorPrice, double &ceilingPrice, int &floorPivots, int &ceilingPivots)
+// Pivot sejak zona terbentuk yang berada di antara harga dan zona, tanpa menyentuh zona
+int CountBeforeZone(const Pivot &pivots[], const Zone &zone, const bool isFloor, const double price)
 {
-   double best = DBL_MAX;
-   for(int f = 0; f < ArraySize(rbr); f++)
+   int count = 0;
+   for(int i = ArraySize(pivots) - 1; i >= 0; i--)
    {
-      double bottom = rbr[f].low;
-      bool pickedF = (rbr[f].time == g_pickFloor);
-      if(g_pickFloor != 0 && !pickedF) continue;
-      if(!pickedF && bottom >= price) continue;
-      for(int c = 0; c < ArraySize(dbd); c++)
+      if(pivots[i].time < zone.since) continue;
+      double level = pivots[i].price;
+      if(isFloor ? (level > zone.high && level < price) : (level < zone.low && level > price)) count++;
+   }
+   return count;
+}
+
+// Lantai dan atap dinilai sendiri-sendiri.
+// Lantai: RBR terdekat di bawah harga yang berisi pivot buy. Atap: DBD terdekat di atas harga yang
+// berisi pivot sell. Jika tidak ada zona yang disentuh pivot: RBR terdekat di bawah pivot buy,
+// atau DBD terdekat di atas pivot sell. Zona pilihan user (klik) dipakai tanpa syarat harga maupun pivot.
+// Return -1 jika tidak ada
+int FindSide(const Zone &zones[], const Pivot &pivots[], const bool isFloor, const double price,
+             const datetime picked, int &pivotCount, bool &touched)
+{
+   touched = true;
+   if(picked != 0)
+   {
+      int i = FindZone(zones, picked);
+      if(i >= 0) pivotCount = CountInZone(pivots, zones[i]);
+      return i;
+   }
+
+   // pass 0: pivot di dalam zona, pass 1: pivot di antara harga dan zona
+   for(int pass = 0; pass < 2; pass++)
+   {
+      int best = -1;
+      for(int i = 0; i < ArraySize(zones); i++)
       {
-         double top = dbd[c].high;
-         double range = top - bottom;
-         bool pickedC = (dbd[c].time == g_pickCeiling);
-         if(g_pickCeiling != 0 && !pickedC) continue;
-         if(!pickedC && top <= price) continue;
-         if(range <= 0.0 || range >= best) continue;
+         // Garis memakai distal: batas bawah RBR, batas atas DBD
+         if(isFloor ? zones[i].low >= price : zones[i].high <= price) continue;
+         if(best >= 0 && (isFloor ? zones[i].low <= zones[best].low : zones[i].high >= zones[best].high)) continue;
 
-         double area = range * InpAreaPercent / 100.0;
-         int nBuy  = CountInArea(pivotBuy, rbr[f].since, bottom, bottom + area);
-         int nSell = CountInArea(pivotSell, dbd[c].since, top - area, top);
-         if((!pickedF && nBuy < InpMinPivots) || (!pickedC && nSell < InpMinPivots)) continue;
+         int count = (pass == 0) ? CountInZone(pivots, zones[i])
+                                 : CountBeforeZone(pivots, zones[i], isFloor, price);
+         if(count < InpMinPivots) continue;
 
-         best = range;
-         floorPrice    = bottom;
-         ceilingPrice  = top;
-         floorPivots   = nBuy;
-         ceilingPivots = nSell;
+         best = i;
+         pivotCount = count;
+      }
+      if(best >= 0)
+      {
+         touched = (pass == 0);
+         return best;
       }
    }
-   return (best < DBL_MAX);
+   return -1;
 }
 
 void DrawLevel(const string name, const double price, const color clr, const ENUM_LINE_STYLE style, const int width)
@@ -353,24 +371,40 @@ bool Rebuild()
    Pivot pivotBuy[], pivotSell[];
    ScanPivots(rates, total, pivotBuy, pivotSell);
 
-   double floorPrice = 0.0, ceilingPrice = 0.0;
-   int floorPivots = 0, ceilingPivots = 0;
    // Memakai close candle terakhir supaya garis tidak berubah di tengah candle
-   if(!FindRange(rbr, dbd, pivotBuy, pivotSell, rates[1].close, floorPrice, ceilingPrice, floorPivots, ceilingPivots))
+   int floorPivots = 0, ceilingPivots = 0;
+   bool floorTouched = true, ceilingTouched = true;
+   int f = FindSide(rbr, pivotBuy,  true,  rates[1].close, g_pickFloor,   floorPivots,   floorTouched);
+   int c = FindSide(dbd, pivotSell, false, rates[1].close, g_pickCeiling, ceilingPivots, ceilingTouched);
+   double floorPrice   = (f >= 0) ? rbr[f].low : 0.0;
+   double ceilingPrice = (c >= 0) ? dbd[c].high : 0.0;
+
+   if(f >= 0)
    {
-      // Tanpa pasangan, sisi pilihan user tetap digambar sendiri
-      int f = FindZone(rbr, g_pickFloor);
-      int c = FindZone(dbd, g_pickCeiling);
-      if(f >= 0) DrawLevel(LINE_PREF + "Floor", rbr[f].low, InpFloorColor, STYLE_SOLID, 2);
-      if(c >= 0) DrawLevel(LINE_PREF + "Ceiling", dbd[c].high, InpCeilingColor, STYLE_SOLID, 2);
-      DrawStatus("Floor/Ceiling: belum ada pasangan RBR + DBD dengan pivot di area "
-                 + DoubleToString(InpAreaPercent, 0) + "%");
-      return true;
+      DrawLevel(LINE_PREF + "Floor", floorPrice, InpFloorColor, STYLE_SOLID, 2);
+      DrawText(LINE_PREF + "TxtFloor", g_barTime, floorPrice,
+               "Floor (" + IntegerToString(floorPivots) + (g_pickFloor != 0 ? " pivot, manual)" : (floorTouched ? " pivot)" : " pivot di atasnya)")),
+               InpFloorColor, ANCHOR_LEFT_UPPER);
+   }
+   if(c >= 0)
+   {
+      DrawLevel(LINE_PREF + "Ceiling", ceilingPrice, InpCeilingColor, STYLE_SOLID, 2);
+      DrawText(LINE_PREF + "TxtCeiling", g_barTime, ceilingPrice,
+               "Ceiling (" + IntegerToString(ceilingPivots) + (g_pickCeiling != 0 ? " pivot, manual)" : (ceilingTouched ? " pivot)" : " pivot di bawahnya)")),
+               InpCeilingColor, ANCHOR_LEFT_LOWER);
    }
 
+   if(f < 0 || c < 0)
+   {
+      string missing = (f < 0 && c < 0) ? "Floor dan Ceiling" : (f < 0 ? "Floor" : "Ceiling");
+      DrawStatus(missing + ": belum ada zona " + (f < 0 && c < 0 ? "RBR/DBD" : (f < 0 ? "RBR" : "DBD"))
+                 + " yang cocok dengan titik pivot");
+      return true;
+   }
+   // Garis area, tengah, dan cutloss butuh range yang valid
+   if(ceilingPrice <= floorPrice) return true;
+
    double area = (ceilingPrice - floorPrice) * InpAreaPercent / 100.0;
-   DrawLevel(LINE_PREF + "Floor", floorPrice, InpFloorColor, STYLE_SOLID, 2);
-   DrawLevel(LINE_PREF + "Ceiling", ceilingPrice, InpCeilingColor, STYLE_SOLID, 2);
    DrawLevel(LINE_PREF + "FloorArea", floorPrice + area, InpFloorColor, STYLE_DASH, 1);
    DrawLevel(LINE_PREF + "CeilingArea", ceilingPrice - area, InpCeilingColor, STYLE_DASH, 1);
 
@@ -384,11 +418,6 @@ bool Rebuild()
    DrawLevel(LINE_PREF + "SellCL", sellCL, clrDarkRed, STYLE_DOT, 1);
    DrawText(LINE_PREF + "TxtBuyCL", g_barTime, buyCL, "CutLoss Buy", clrDarkBlue, ANCHOR_LEFT_UPPER);
    DrawText(LINE_PREF + "TxtSellCL", g_barTime, sellCL, "CutLoss Sell", clrDarkRed, ANCHOR_LEFT_LOWER);
-
-   DrawText(LINE_PREF + "TxtFloor", g_barTime, floorPrice,
-            "Floor (" + IntegerToString(floorPivots) + (g_pickFloor != 0 ? " pivot, manual)" : " pivot)"), InpFloorColor, ANCHOR_LEFT_UPPER);
-   DrawText(LINE_PREF + "TxtCeiling", g_barTime, ceilingPrice,
-            "Ceiling (" + IntegerToString(ceilingPivots) + (g_pickCeiling != 0 ? " pivot, manual)" : " pivot)"), InpCeilingColor, ANCHOR_LEFT_LOWER);
    return true;
 }
 
