@@ -400,7 +400,7 @@ void OnTick() {
    if(curBarTime != lastBarTime) {
       lastBarTime = curBarTime;
       ManageCutLossSma5();
-      ScanSD();
+      if(IsSDScanning) ScanSD();
    }
 }
 
