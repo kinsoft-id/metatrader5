@@ -27,15 +27,15 @@ enum ENUM_SLOPE_METHOD
 
 input group "Short-Term (garis dotted)"
 input bool InpShowShort = true; // Tampilkan Short-Term
-input int  InpShortLen  = 8;    // Short-Term Swing Lookback
+input int  InpShortLen  = 13;    // Short-Term Swing Lookback
 
 input group "Intermediate-Term (garis dashed)"
 input bool InpShowMid = true; // Tampilkan Intermediate-Term
-input int  InpMidLen  = 13;   // Intermediate-Term Swing Lookback
+input int  InpMidLen  = 21;   // Intermediate-Term Swing Lookback
 
 input group "Long-Term (garis solid)"
 input bool InpShowLong = true; // Tampilkan Long-Term
-input int  InpLongLen  = 21;   // Long-Term Swing Lookback
+input int  InpLongLen  = 34;   // Long-Term Swing Lookback
 
 input group "Slope"
 input double            InpMult      = 1.0;       // Slope
