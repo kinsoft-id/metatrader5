@@ -7,39 +7,73 @@
 //+------------------------------------------------------------------+
 #property copyright "LuxAlgo — CC BY-NC-SA 4.0"
 #property link      "https://creativecommons.org/licenses/by-nc-sa/4.0/"
-#property version   "1.00"
+#property version   "1.10"
 #property description "Support and Resistance Levels with Breaks [LuxAlgo]."
-#property description "Garis pivot resistance/support, label B, Bull Wick, dan Bear Wick."
+#property description "Pivot SnR short/intermediate/long-term, label B, Bull Wick, dan Bear Wick."
 #property indicator_chart_window
-#property indicator_buffers 4
-#property indicator_plots   4
+#property indicator_buffers 8
+#property indicator_plots   8
 
-#property indicator_label1  "Resistance"
+#property indicator_label1  "Short Resistance"
 #property indicator_type1   DRAW_LINE
 #property indicator_color1  clrRed
-#property indicator_style1  STYLE_SOLID
-#property indicator_width1  3
+#property indicator_style1  STYLE_DOT
+#property indicator_width1  1
 
-#property indicator_label2  "Support"
+#property indicator_label2  "Short Support"
 #property indicator_type2   DRAW_LINE
-#property indicator_color2  clrDodgerBlue
-#property indicator_style2  STYLE_SOLID
-#property indicator_width2  3
+#property indicator_color2  C'35,61,238'
+#property indicator_style2  STYLE_DOT
+#property indicator_width2  1
 
-#property indicator_label3  "Bullish Break"
-#property indicator_type3   DRAW_ARROW
-#property indicator_color3  clrLimeGreen
-#property indicator_width3  2
+#property indicator_label3  "Intermediate Resistance"
+#property indicator_type3   DRAW_LINE
+#property indicator_color3  clrRed
+#property indicator_style3  STYLE_DASH
+#property indicator_width3  1
 
-#property indicator_label4  "Bearish Break"
-#property indicator_type4   DRAW_ARROW
-#property indicator_color4  clrRed
-#property indicator_width4  2
+#property indicator_label4  "Intermediate Support"
+#property indicator_type4   DRAW_LINE
+#property indicator_color4  C'35,61,238'
+#property indicator_style4  STYLE_DASH
+#property indicator_width4  1
 
-input group "Support and Resistance"
+#property indicator_label5  "Long Resistance"
+#property indicator_type5   DRAW_LINE
+#property indicator_color5  clrRed
+#property indicator_style5  STYLE_SOLID
+#property indicator_width5  3
+
+#property indicator_label6  "Long Support"
+#property indicator_type6   DRAW_LINE
+#property indicator_color6  C'35,61,238'
+#property indicator_style6  STYLE_SOLID
+#property indicator_width6  3
+
+#property indicator_label7  "Bullish Break"
+#property indicator_type7   DRAW_ARROW
+#property indicator_color7  clrLimeGreen
+#property indicator_width7  2
+
+#property indicator_label8  "Bearish Break"
+#property indicator_type8   DRAW_ARROW
+#property indicator_color8  clrRed
+#property indicator_width8  2
+
+input group "Short-Term SnR (garis dotted)"
+input bool InpShowShort    = true;  // Tampilkan Short-Term
+input int  InpShortBars    = 5;     // Short-Term Bars (kiri & kanan)
+
+input group "Intermediate-Term SnR (garis dashed)"
+input bool InpShowMid      = true;  // Tampilkan Intermediate-Term
+input int  InpMidBars      = 13;    // Intermediate-Term Bars (kiri & kanan)
+
+input group "Long-Term SnR (garis solid)"
+input bool InpShowLong     = true;  // Tampilkan Long-Term
+input int  InpLongBars     = 34;    // Long-Term Bars (kiri & kanan)
+
+input group "Breaks (Intermediate & Long-Term)"
 input bool InpShowBreaks   = true;  // Show Breaks
-input int  InpLeftBars     = 12;    // Left Bars
-input int  InpRightBars    = 12;    // Right Bars
 input int  InpVolumeThresh = 20;    // Volume Threshold
 input int  InpLabelBars    = 0;     // Break Label Bars (0 = semua)
 
@@ -48,17 +82,32 @@ input bool InpAlerts       = false; // Alert saat bar tutup
 
 #define EMA_SHORT 5
 #define EMA_LONG  10
+#define LEVELS    3
+#define FIRST_BREAK_LEVEL 1   // breaks hanya intermediate & long-term
 
 const double ALPHA_SHORT = 2.0 / (EMA_SHORT + 1.0);
 const double ALPHA_LONG  = 2.0 / (EMA_LONG + 1.0);
-const color  CLR_SUPPORT = C'35,61,238';
 
-double g_resBuf[];
-double g_supBuf[];
+struct SnrLevel
+{
+   bool   show;
+   int    bars;      // left bars = right bars
+   string tag;       // S, I, L pada label break
+   string name;      // dipakai pada alert
+   double highUse[];
+   double lowUse[];
+};
+
+SnrLevel g_levels[LEVELS];
+
+double g_resShort[];
+double g_supShort[];
+double g_resMid[];
+double g_supMid[];
+double g_resLong[];
+double g_supLong[];
 double g_bullArr[];
 double g_bearArr[];
-double g_highUse[];
-double g_lowUse[];
 double g_osc[];
 
 double   g_ema5At1     = EMPTY_VALUE;
@@ -67,33 +116,47 @@ datetime g_lastBarTime = 0;
 int      g_builtBars   = 0;
 long     g_liveSig     = 0;
 
+// Mask: bit ke-i = level ke-i (0 short, 1 intermediate, 2 long).
 struct BarSignal
 {
-   bool resBreak;
-   bool supBreak;
+   int  resBreak;
+   int  supBreak;
    bool bullWick;
    bool bearWick;
-   bool resAlert;
-   bool supAlert;
+   int  resAlert;
+   int  supAlert;
 };
 
 //+------------------------------------------------------------------+
 string Prefix()
 {
-   return StringFormat("SNRBrk_%I64d_%d_%d_",
-                       (long)ChartID(), InpLeftBars, InpRightBars);
+   return StringFormat("SNRBrk_%I64d_%d_%d_%d_",
+                       (long)ChartID(), InpShortBars, InpMidBars, InpLongBars);
 }
 
 //+------------------------------------------------------------------+
-int LeftBars()
+void SetupLevel(const int i, const bool show, const int bars,
+                const string tag, const string name)
 {
-   return MathMax(0, InpLeftBars);
+   g_levels[i].show = show;
+   g_levels[i].bars = MathMax(1, bars);
+   g_levels[i].tag = tag;
+   g_levels[i].name = name;
 }
 
 //+------------------------------------------------------------------+
-int RightBars()
+string MaskTags(const int mask)
 {
-   return MathMax(0, InpRightBars);
+   string out = "";
+   for(int i = 0; i < LEVELS; i++)
+   {
+      if((mask & (1 << i)) == 0)
+         continue;
+      if(out != "")
+         out += "/";
+      out += g_levels[i].tag;
+   }
+   return out;
 }
 
 //+------------------------------------------------------------------+
@@ -287,39 +350,49 @@ void EvalBar(const int t,
              const double &open[], const double &high[], const double &low[],
              const double &close[], BarSignal &sig)
 {
-   sig.resBreak = false;
-   sig.supBreak = false;
+   sig.resBreak = 0;
+   sig.supBreak = 0;
    sig.bullWick = false;
    sig.bearWick = false;
-   sig.resAlert = false;
-   sig.supAlert = false;
+   sig.resAlert = 0;
+   sig.supAlert = 0;
 
-   const bool up = CrossOver(t, close, g_highUse);
-   const bool down = CrossUnder(t, close, g_lowUse);
    const bool bullWick = (open[t] - low[t]) > (close[t] - open[t]);
    const bool bearWick = (open[t] - close[t]) < (high[t] - open[t]);
    const bool volOk = HasValue(g_osc[t]) && g_osc[t] > (double)InpVolumeThresh;
 
-   sig.bullWick = up && bullWick;
-   sig.bearWick = down && bearWick;
-   sig.resBreak = up && !bullWick && volOk;
-   sig.supBreak = down && !bearWick && volOk;
-   sig.resAlert = up && volOk;
-   sig.supAlert = down && volOk;
+   for(int i = FIRST_BREAK_LEVEL; i < LEVELS; i++)
+   {
+      if(!g_levels[i].show)
+         continue;
+
+      const bool up = CrossOver(t, close, g_levels[i].highUse);
+      const bool down = CrossUnder(t, close, g_levels[i].lowUse);
+      const int bit = 1 << i;
+
+      if(up && bullWick)
+         sig.bullWick = true;
+      if(down && bearWick)
+         sig.bearWick = true;
+      if(up && !bullWick && volOk)
+         sig.resBreak |= bit;
+      if(down && !bearWick && volOk)
+         sig.supBreak |= bit;
+      if(up && volOk)
+         sig.resAlert |= bit;
+      if(down && volOk)
+         sig.supAlert |= bit;
+   }
 }
 
 //+------------------------------------------------------------------+
 long SigKey(const BarSignal &sig)
 {
-   long key = 0;
-   if(sig.supBreak)
-      key |= 1;
-   if(sig.resBreak)
-      key |= 2;
+   long key = sig.supBreak | (sig.resBreak << LEVELS);
    if(sig.bearWick)
-      key |= 4;
+      key |= 1 << (2 * LEVELS);
    if(sig.bullWick)
-      key |= 8;
+      key |= 1 << (2 * LEVELS + 1);
    return key;
 }
 
@@ -375,8 +448,8 @@ void PaintBar(const int t, const datetime &time[],
    const string base = Prefix() + IntegerToString((long)time[t]);
    const double gap = LabelGap(high[t], low[t]);
    const double arrowGap = ArrowGap(high[t], low[t]);
-   const bool bearish = sig.supBreak || sig.bearWick;
-   const bool bullish = sig.resBreak || sig.bullWick;
+   const bool bearish = sig.supBreak != 0 || sig.bearWick;
+   const bool bullish = sig.resBreak != 0 || sig.bullWick;
 
    if(bearish)
       g_bearArr[t] = high[t] + arrowGap;
@@ -388,13 +461,15 @@ void PaintBar(const int t, const datetime &time[],
    else if(deleteMissing)
       g_bullArr[t] = EMPTY_VALUE;
 
-   if(sig.supBreak)
-      EnsureText(base + "_SP", time[t], high[t] + gap, "B", clrRed, true);
+   if(sig.supBreak != 0)
+      EnsureText(base + "_SP", time[t], high[t] + gap,
+                 "B " + MaskTags(sig.supBreak), clrRed, true);
    else if(deleteMissing)
       ObjectDelete(0, base + "_SP");
 
-   if(sig.resBreak)
-      EnsureText(base + "_RS", time[t], low[t] - gap, "B", clrLimeGreen, false);
+   if(sig.resBreak != 0)
+      EnsureText(base + "_RS", time[t], low[t] - gap,
+                 "B " + MaskTags(sig.resBreak), clrLimeGreen, false);
    else if(deleteMissing)
       ObjectDelete(0, base + "_RS");
 
@@ -468,19 +543,25 @@ void EmitAlerts(const BarSignal &sig)
    string tf = EnumToString(_Period);
    StringReplace(tf, "PERIOD_", "");
 
-   if(sig.supAlert)
-      Alert(StringFormat("%s %s Support Broken", _Symbol, tf));
-   if(sig.resAlert)
-      Alert(StringFormat("%s %s Resistance Broken", _Symbol, tf));
+   for(int i = 0; i < LEVELS; i++)
+   {
+      const int bit = 1 << i;
+      if((sig.supAlert & bit) != 0)
+         Alert(StringFormat("%s %s %s Support Broken", _Symbol, tf, g_levels[i].name));
+      if((sig.resAlert & bit) != 0)
+         Alert(StringFormat("%s %s %s Resistance Broken", _Symbol, tf, g_levels[i].name));
+   }
 }
 
 //+------------------------------------------------------------------+
 // Garis digambar dengan offset -(right + 1), sama seperti plot() Pine.
 // Satu bar tempat pivot baru muncul dikosongkan supaya segmen terputus.
-void PlotLevels(const int rates, const int shift)
+void PlotLevels(const int rates, const int shift,
+                const double &highUse[], const double &lowUse[],
+                double &resBuf[], double &supBuf[])
 {
-   ArrayInitialize(g_resBuf, EMPTY_VALUE);
-   ArrayInitialize(g_supBuf, EMPTY_VALUE);
+   ArrayInitialize(resBuf, EMPTY_VALUE);
+   ArrayInitialize(supBuf, EMPTY_VALUE);
 
    for(int t = 0; t < rates - 1; t++)
    {
@@ -488,40 +569,88 @@ void PlotLevels(const int rates, const int shift)
       if(plot >= rates)
          break;
 
-      if(HasValue(g_highUse[t]) && HasValue(g_highUse[t + 1]) && g_highUse[t] == g_highUse[t + 1])
-         g_resBuf[plot] = g_highUse[t];
+      if(HasValue(highUse[t]) && HasValue(highUse[t + 1]) && highUse[t] == highUse[t + 1])
+         resBuf[plot] = highUse[t];
 
-      if(HasValue(g_lowUse[t]) && HasValue(g_lowUse[t + 1]) && g_lowUse[t] == g_lowUse[t + 1])
-         g_supBuf[plot] = g_lowUse[t];
+      if(HasValue(lowUse[t]) && HasValue(lowUse[t + 1]) && lowUse[t] == lowUse[t + 1])
+         supBuf[plot] = lowUse[t];
+   }
+
+   // Teruskan level terakhir sampai candle paling kanan.
+   const int tail = MathMin(shift, rates);
+   for(int p = 0; p < tail; p++)
+   {
+      if(HasValue(highUse[0]))
+         resBuf[p] = highUse[0];
+      if(HasValue(lowUse[0]))
+         supBuf[p] = lowUse[0];
+   }
+}
+
+//+------------------------------------------------------------------+
+// Level yang disembunyikan tidak dihitung dan buffernya dikosongkan.
+bool BuildLevel(const int i, const int rates,
+                const double &high[], const double &low[],
+                double &resBuf[], double &supBuf[])
+{
+   if(!g_levels[i].show)
+   {
+      ArrayInitialize(resBuf, EMPTY_VALUE);
+      ArrayInitialize(supBuf, EMPTY_VALUE);
+      return true;
+   }
+
+   if(!ResizeSeries(g_levels[i].highUse, rates) ||
+      !ResizeSeries(g_levels[i].lowUse, rates))
+      return false;
+
+   const int bars = g_levels[i].bars;
+   BuildHeldLevel(rates, bars, bars, high, true, g_levels[i].highUse);
+   BuildHeldLevel(rates, bars, bars, low, false, g_levels[i].lowUse);
+   PlotLevels(rates, bars + 1, g_levels[i].highUse, g_levels[i].lowUse, resBuf, supBuf);
+   return true;
+}
+
+//+------------------------------------------------------------------+
+void BindLine(const int index, double &buf[], const bool show)
+{
+   SetIndexBuffer(index, buf, INDICATOR_DATA);
+   ArraySetAsSeries(buf, true);
+   PlotIndexSetDouble(index, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   if(!show)
+   {
+      PlotIndexSetInteger(index, PLOT_DRAW_TYPE, DRAW_NONE);
+      PlotIndexSetInteger(index, PLOT_SHOW_DATA, false);
    }
 }
 
 //+------------------------------------------------------------------+
 int OnInit()
 {
-   SetIndexBuffer(0, g_resBuf, INDICATOR_DATA);
-   SetIndexBuffer(1, g_supBuf, INDICATOR_DATA);
-   SetIndexBuffer(2, g_bullArr, INDICATOR_DATA);
-   SetIndexBuffer(3, g_bearArr, INDICATOR_DATA);
-   ArraySetAsSeries(g_resBuf, true);
-   ArraySetAsSeries(g_supBuf, true);
+   SetupLevel(0, InpShowShort, InpShortBars, "S", "Short-Term");
+   SetupLevel(1, InpShowMid, InpMidBars, "I", "Intermediate-Term");
+   SetupLevel(2, InpShowLong, InpLongBars, "L", "Long-Term");
+
+   BindLine(0, g_resShort, InpShowShort);
+   BindLine(1, g_supShort, InpShowShort);
+   BindLine(2, g_resMid, InpShowMid);
+   BindLine(3, g_supMid, InpShowMid);
+   BindLine(4, g_resLong, InpShowLong);
+   BindLine(5, g_supLong, InpShowLong);
+
+   SetIndexBuffer(6, g_bullArr, INDICATOR_DATA);
+   SetIndexBuffer(7, g_bearArr, INDICATOR_DATA);
    ArraySetAsSeries(g_bullArr, true);
    ArraySetAsSeries(g_bearArr, true);
+   PlotIndexSetDouble(6, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   PlotIndexSetDouble(7, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   PlotIndexSetInteger(6, PLOT_ARROW, 241);
+   PlotIndexSetInteger(7, PLOT_ARROW, 242);
 
-   PlotIndexSetDouble(0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
-   PlotIndexSetDouble(1, PLOT_EMPTY_VALUE, EMPTY_VALUE);
-   PlotIndexSetDouble(2, PLOT_EMPTY_VALUE, EMPTY_VALUE);
-   PlotIndexSetDouble(3, PLOT_EMPTY_VALUE, EMPTY_VALUE);
-   PlotIndexSetInteger(0, PLOT_LINE_COLOR, clrRed);
-   PlotIndexSetInteger(1, PLOT_LINE_COLOR, CLR_SUPPORT);
-   PlotIndexSetInteger(2, PLOT_ARROW, 241);
-   PlotIndexSetInteger(3, PLOT_ARROW, 242);
-   PlotIndexSetInteger(2, PLOT_LINE_WIDTH, 2);
-   PlotIndexSetInteger(3, PLOT_LINE_WIDTH, 2);
    IndicatorSetInteger(INDICATOR_DIGITS, _Digits);
    IndicatorSetString(INDICATOR_SHORTNAME,
-                      StringFormat("SNR Breaks(%d,%d,%d)",
-                                   InpLeftBars, InpRightBars, InpVolumeThresh));
+                      StringFormat("SNR Breaks(%d,%d,%d,%d)",
+                                   InpShortBars, InpMidBars, InpLongBars, InpVolumeThresh));
 
    g_lastBarTime = 0;
    g_builtBars = 0;
@@ -553,14 +682,17 @@ int OnCalculate(const int rates_total,
    ArraySetAsSeries(low, true);
    ArraySetAsSeries(close, true);
    ArraySetAsSeries(tick_volume, true);
-   ArraySetAsSeries(g_resBuf, true);
-   ArraySetAsSeries(g_supBuf, true);
+   ArraySetAsSeries(g_resShort, true);
+   ArraySetAsSeries(g_supShort, true);
+   ArraySetAsSeries(g_resMid, true);
+   ArraySetAsSeries(g_supMid, true);
+   ArraySetAsSeries(g_resLong, true);
+   ArraySetAsSeries(g_supLong, true);
    ArraySetAsSeries(g_bullArr, true);
    ArraySetAsSeries(g_bearArr, true);
 
-   const int left = LeftBars();
-   const int right = RightBars();
-   const int need = MathMax(left + right + 2, EMA_LONG + 2);
+   // Level yang butuh bar lebih banyak dari histori cukup kosong dulu.
+   const int need = EMA_LONG + 2;
    if(rates_total < need)
       return(0);
 
@@ -571,26 +703,19 @@ int OnCalculate(const int rates_total,
    {
       if(InpShowBreaks)
       {
-         ArraySetAsSeries(g_highUse, true);
-         ArraySetAsSeries(g_lowUse, true);
-         ArraySetAsSeries(g_osc, true);
-         ArraySetAsSeries(g_bullArr, true);
-         ArraySetAsSeries(g_bearArr, true);
          UpdateOscAtZero(tick_volume);
          RefreshLiveLabel(time, open, high, low, close);
       }
       return(rates_total);
    }
 
-   if(!ResizeSeries(g_highUse, rates_total) ||
-      !ResizeSeries(g_lowUse, rates_total) ||
-      !ResizeSeries(g_osc, rates_total))
+   if(!ResizeSeries(g_osc, rates_total) ||
+      !BuildLevel(0, rates_total, high, low, g_resShort, g_supShort) ||
+      !BuildLevel(1, rates_total, high, low, g_resMid, g_supMid) ||
+      !BuildLevel(2, rates_total, high, low, g_resLong, g_supLong))
       return(0);
 
-   BuildHeldLevel(rates_total, left, right, high, true, g_highUse);
-   BuildHeldLevel(rates_total, left, right, low, false, g_lowUse);
    BuildOsc(rates_total, tick_volume);
-   PlotLevels(rates_total, right + 1);
    ArrayInitialize(g_bullArr, EMPTY_VALUE);
    ArrayInitialize(g_bearArr, EMPTY_VALUE);
    RebuildLabels(rates_total, time, open, high, low, close);
