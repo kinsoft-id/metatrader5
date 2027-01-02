@@ -308,6 +308,20 @@ int FindSide(const Zone &zones[], const Pivot &pivots[], const bool isFloor, con
    return -1;
 }
 
+// Cadangan jika tidak ada zona: pivot buy terendah di bawah harga / pivot sell tertinggi di atas harga.
+// Return 0 jika tidak ada
+double ExtremePivot(const Pivot &pivots[], const bool isFloor, const double price)
+{
+   double best = 0.0;
+   for(int i = ArraySize(pivots) - 1; i >= 0; i--)
+   {
+      double level = pivots[i].price;
+      if(isFloor ? level >= price : level <= price) continue;
+      if(best == 0.0 || (isFloor ? level < best : level > best)) best = level;
+   }
+   return best;
+}
+
 void DrawLevel(const string name, const double price, const color clr, const ENUM_LINE_STYLE style, const int width)
 {
    if(!ObjectCreate(0, name, OBJ_HLINE, 0, 0, price)) return;
@@ -376,29 +390,29 @@ bool Rebuild()
    bool floorTouched = true, ceilingTouched = true;
    int f = FindSide(rbr, pivotBuy,  true,  rates[1].close, g_pickFloor,   floorPivots,   floorTouched);
    int c = FindSide(dbd, pivotSell, false, rates[1].close, g_pickCeiling, ceilingPivots, ceilingTouched);
-   double floorPrice   = (f >= 0) ? rbr[f].low : 0.0;
-   double ceilingPrice = (c >= 0) ? dbd[c].high : 0.0;
+   double floorPrice   = (f >= 0) ? rbr[f].low  : ExtremePivot(pivotBuy,  true,  rates[1].close);
+   double ceilingPrice = (c >= 0) ? dbd[c].high : ExtremePivot(pivotSell, false, rates[1].close);
 
-   if(f >= 0)
+   if(floorPrice > 0.0)
    {
       DrawLevel(LINE_PREF + "Floor", floorPrice, InpFloorColor, STYLE_SOLID, 2);
       DrawText(LINE_PREF + "TxtFloor", g_barTime, floorPrice,
-               "Floor (" + IntegerToString(floorPivots) + (g_pickFloor != 0 ? " pivot, manual)" : (floorTouched ? " pivot)" : " pivot di atasnya)")),
+               f < 0 ? "Floor (pivot terendah)" : "Floor (" + IntegerToString(floorPivots) + (g_pickFloor != 0 ? " pivot, manual)" : (floorTouched ? " pivot)" : " pivot di atasnya)")),
                InpFloorColor, ANCHOR_LEFT_UPPER);
    }
-   if(c >= 0)
+   if(ceilingPrice > 0.0)
    {
       DrawLevel(LINE_PREF + "Ceiling", ceilingPrice, InpCeilingColor, STYLE_SOLID, 2);
       DrawText(LINE_PREF + "TxtCeiling", g_barTime, ceilingPrice,
-               "Ceiling (" + IntegerToString(ceilingPivots) + (g_pickCeiling != 0 ? " pivot, manual)" : (ceilingTouched ? " pivot)" : " pivot di bawahnya)")),
+               c < 0 ? "Ceiling (pivot tertinggi)" : "Ceiling (" + IntegerToString(ceilingPivots) + (g_pickCeiling != 0 ? " pivot, manual)" : (ceilingTouched ? " pivot)" : " pivot di bawahnya)")),
                InpCeilingColor, ANCHOR_LEFT_LOWER);
    }
 
-   if(f < 0 || c < 0)
+   if(floorPrice <= 0.0 || ceilingPrice <= 0.0)
    {
-      string missing = (f < 0 && c < 0) ? "Floor dan Ceiling" : (f < 0 ? "Floor" : "Ceiling");
-      DrawStatus(missing + ": belum ada zona " + (f < 0 && c < 0 ? "RBR/DBD" : (f < 0 ? "RBR" : "DBD"))
-                 + " yang cocok dengan titik pivot");
+      string missing = (floorPrice <= 0.0 && ceilingPrice <= 0.0) ? "Floor dan Ceiling"
+                       : (floorPrice <= 0.0 ? "Floor" : "Ceiling");
+      DrawStatus(missing + ": tidak ada zona maupun titik pivot yang cocok");
       return true;
    }
    // Garis area, tengah, dan cutloss butuh range yang valid
